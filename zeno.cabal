@@ -169,8 +169,6 @@ library
 executable zeno
   main-is:             Main.hs
   ghc-options:         -threaded -rtsopts
-  if !os(darwin)
-    ghc-options:       -optl-s
   build-depends:       base >=4.7 && <5
                      , text >=1.2 && <3
                      , containers >=0.6 && <0.9
