@@ -1,0 +1,60 @@
+# Minimal nFPM configuration for building .deb and .rpm packages.
+#
+# Quick build from repository root (uses -O1):
+#   mkdir -p dist/pkg
+#   cabal build exe:zeno
+#   cp "$(cabal list-bin exe:zeno)" dist/pkg/zeno
+#   strip dist/pkg/zeno
+#   gzip -n -k -c doc/zeno.1 > dist/pkg/zeno.1.gz
+#   ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p deb -t dist/pkg/
+#   ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p rpm -t dist/pkg/
+#
+# Supported ARCH values: amd64 / x86_64, arm64 / aarch64 (nFPM maps between .deb/.rpm).
+
+name: zeno
+arch: "${ARCH}"
+platform: linux
+version: "0.1.0.0"
+release: "1"
+section: electronics
+priority: optional
+maintainer: "Tom Dixon <tomgdixon@gmail.com>"
+homepage: "https://github.com/zeno-eda/zeno"
+description: |
+  VHDL-2019 and VHDL-AMS discrete-event and continuous-time simulator.
+  Supports an interactive bytecode VM, native C99 backend (--backend c),
+  FST waveform output, and SPICE-class mixed-signal analyses (--ac, --dc,
+  --tf, --fft, --meas-*).
+license: Apache-2.0
+
+recommends:
+  - gcc
+
+# Tailored for static musl/int-native CI binaries (no shared libc/gmp runtime deps).
+# If packaging a dynamically linked local GHC build, add:
+#   overrides: { deb: { depends: [libc6, libgmp10] }, rpm: { depends: [glibc, gmp] } }
+
+contents:
+  - src: ./dist/pkg/zeno
+    dst: /usr/bin/zeno
+    file_info:
+      mode: 0755
+  - src: ./dist/pkg/zeno.1.gz
+    dst: /usr/share/man/man1/zeno.1.gz
+    file_info:
+      mode: 0644
+  - src: ./LICENSE
+    dst: /usr/share/licenses/zeno/LICENSE
+    file_info:
+      mode: 0644
+  - src: ./README.md
+    dst: /usr/share/doc/zeno/README.md
+    file_info:
+      mode: 0644
+  - src: ./CHANGELOG.md
+    dst: /usr/share/doc/zeno/CHANGELOG.md
+    file_info:
+      mode: 0644
+  - src: ./examples/
+    dst: /usr/share/doc/zeno/examples
+    type: tree

@@ -1,0 +1,15 @@
+{
+    "name": "06_ac_rc_filter",
+    "description": "RC Low-Pass Filter Small-Signal AC Frequency Response (fc = 15.91 kHz)",
+    "analysis": "ac",
+    "vhd_file": "rc_filter.vhd",
+    "top_entity": "rc_filter",
+    "cir_file": "rc_filter.cir",
+    "ac_args": ["dec", "10", "10Hz", "10MHz"],
+    "ac_in": "v_in",
+    "ac_sig": "v_out",
+    "ac_csv": "ac_response.csv",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.05,
+    "max_rel_linf_pct": 0.1
+}

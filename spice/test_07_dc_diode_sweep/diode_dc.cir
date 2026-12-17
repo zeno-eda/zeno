@@ -1,0 +1,11 @@
+* Benchmark 07: Nonlinear Exponential Diode DC Parameter Sweep
+V1 in 0 DC 0.0
+R1 in out 100
+B1 out 0 I = 1.0e-14 * (exp(V(out)/0.026) - 1.0)
+
+.control
+dc V1 -2.0 1.5 0.05
+wrdata output.dat v(out)
+quit
+.endc
+.end

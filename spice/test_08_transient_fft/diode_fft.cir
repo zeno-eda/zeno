@@ -1,0 +1,14 @@
+* Benchmark 08: Non-Linear Resonant Diode Clipper Transient FFT
+* R = 100 ohm, L = 100nH, C = 10pF, Diode Is = 1e-14
+V1 in 0 DC 5.0
+R1 in n1 100.0
+L1 n1 out 100n
+C1 out 0 10p
+B1 out 0 I = 1.0e-14 * (exp(V(out)/0.026) - 1.0)
+
+.control
+tran 10ps 50ns uic
+wrdata output.dat v(out)
+quit
+.endc
+.end

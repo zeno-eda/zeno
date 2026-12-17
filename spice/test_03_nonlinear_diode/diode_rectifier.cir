@@ -1,0 +1,13 @@
+* Benchmark 03: Nonlinear Exponential Diode with RC Filter Load
+V1 in 0 PULSE(0 5 0 1p 1p 100n 200n)
+R1 in nd 100
+B1 nd out I = 1.0e-14 * (exp((V(nd)-V(out))/0.026) - 1.0)
+C1 out 0 10p
+Rload out 0 1k
+
+.control
+tran 10p 30n
+wrdata output.dat v(out)
+quit
+.endc
+.end

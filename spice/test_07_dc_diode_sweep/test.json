@@ -1,0 +1,14 @@
+{
+    "name": "07_dc_diode_sweep",
+    "description": "Nonlinear Exponential Diode DC Parameter Sweep (-2.0V to 1.5V)",
+    "analysis": "dc",
+    "vhd_file": "diode_dc.vhd",
+    "top_entity": "diode_dc",
+    "cir_file": "diode_dc.cir",
+    "dc_args": ["v_in", "-2.0", "1.5", "0.05"],
+    "dc_sig": "v_out",
+    "dc_csv": "dc_response.csv",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.05,
+    "max_rel_linf_pct": 0.1
+}

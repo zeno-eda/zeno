@@ -1,0 +1,14 @@
+{
+    "name": "04_rc_ladder_sparse",
+    "description": "8-stage distributed RC ladder (sparse Markowitz LU solve, 33 unknowns)",
+    "vhd_file": "rc_ladder.vhd",
+    "top_entity": "rc_ladder",
+    "cir_file": "rc_ladder.cir",
+    "stop_time": "60ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 6.0e-8,
+    "zeno_var": "v_c8",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.4,
+    "max_rel_linf_pct": 1.0
+}

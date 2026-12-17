@@ -1,0 +1,21 @@
+* Benchmark 05: Multi-rate Stiff Coupled DAE System
+V1 u_in 0 PULSE(0 10 0 1p 1p 200n 400n)
+
+* x_fast: C*dV/dt = I -> dV/dt = -5e9 * (V - u_in)
+Cx x_fast 0 1
+Bx 0 x_fast I = -5e9 * (V(x_fast) - V(u_in))
+
+* y_slow: C*dV/dt = I -> dV/dt = -5e7 * (V - x_fast)
+Cy y_slow 0 1
+By 0 y_slow I = -5e7 * (V(y_slow) - V(x_fast))
+
+* z_coupled: C*dV/dt = I -> dV/dt = -2.5e8 * (V - 0.5*(x_fast + y_slow))
+Cz z_coupled 0 1
+Bz 0 z_coupled I = -2.5e8 * (V(z_coupled) - 0.5 * (V(x_fast) + V(y_slow)))
+
+.control
+tran 10p 60n
+wrdata output.dat v(y_slow)
+quit
+.endc
+.end

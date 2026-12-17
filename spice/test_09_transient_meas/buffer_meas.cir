@@ -1,0 +1,20 @@
+* Transient Measurement Benchmark: 2-Stage RC Delay Network
+* Generates input pulse and measures propagation delay, rise time, extrema, RMS, and average
+v_in in 0 pulse(0 5 0 1p 1p 100n 200n)
+r1 in mid 1k
+c1 mid 0 10p
+r2 mid out 1k
+c2 out 0 10p
+
+.tran 0.05n 80n
+.meas tran tpd_delay TRIG v(mid) VAL=2.5 RISE=1 TARG v(out) VAL=2.5 RISE=1
+.meas tran t_rise TRIG v(out) VAL=0.5 RISE=1 TARG v(out) VAL=4.5 RISE=1
+.meas tran v_max MAX v(out)
+.meas tran v_avg AVG v(out)
+.meas tran v_rms RMS v(out)
+.control
+run
+wrdata output.dat v(out)
+quit
+.endc
+.end

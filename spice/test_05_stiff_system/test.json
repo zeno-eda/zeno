@@ -1,0 +1,14 @@
+{
+    "name": "05_stiff_system",
+    "description": "Multi-rate stiff coupled DAE (100:1 eigenvalue ratio, tau_fast=0.2ns, tau_slow=20ns)",
+    "vhd_file": "stiff_system.vhd",
+    "top_entity": "stiff_system",
+    "cir_file": "stiff_system.cir",
+    "stop_time": "60ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 6.0e-8,
+    "zeno_var": "y_slow",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.5,
+    "max_rel_linf_pct": 1.0
+}

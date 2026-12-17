@@ -1,0 +1,210 @@
+name:                zeno
+version:             0.1.0.0
+synopsis:            VHDL-AMS simulator in Haskell
+description:         A clean-room implementation of VHDL-2019 (with AMS extensions) written in Haskell
+license:             Apache-2.0
+license-file:        LICENSE
+author:              Tom Dixon
+maintainer:          tomgdixon@gmail.com
+homepage:            https://github.com/zeno-eda/zeno
+bug-reports:         https://github.com/zeno-eda/zeno/issues
+category:            Development, Hardware, Simulation
+build-type:          Simple
+cabal-version:       >=1.10
+extra-source-files:  README.md
+                   , CHANGELOG.md
+                   , doc/AddingABackend.md
+                   , doc/AddingAnalogAnalyses.md
+                   , doc/ArchitectureGuide.md
+                   , doc/IRSpecification.md
+                   , doc/OptimizerGuide.md
+                   , doc/ParserAPI.md
+                   , doc/SemanticAPI.md
+                   , doc/SupportMatrix.md
+                   , doc/UserGuide.md
+                   , doc/VHDL-AMS-Guide.md
+                   , doc/zeno.1
+
+source-repository head
+  type:                git
+  location:            https://github.com/zeno-eda/zeno.git
+
+library
+  exposed-modules:     Zeno
+                     , Zeno.Library
+                     , Zeno.Compat.IO
+                     , Zeno.Compat.System
+                     , Zeno.Frontend
+                     , Zeno.Frontend.Pretty
+                     , Zeno.Frontend.AST
+                     , Zeno.Frontend.Lexer
+                     , Zeno.Frontend.Parser
+                     , Zeno.Semantic
+                     , Zeno.Semantic.Types
+                     , Zeno.Semantic.Analyzer
+                     , Zeno.Semantic.Decorator
+                     , Zeno.Semantic.StdLib
+                     , Zeno.Semantic.TypeCompatibility
+                     , Zeno.Elaboration
+                     , Zeno.Elaboration.IR
+                     , Zeno.Elaboration.IR.ClockGating
+                     , Zeno.Elaboration.Elaborator
+                     , Zeno.Elaboration.Types
+                     , Zeno.Optimization
+                     , Zeno.Optimization.SSA
+                     , Zeno.Optimization.Allocator
+                     , Zeno.Lowering
+                     , Zeno.Lowering.Design
+                     , Zeno.Lowering.Vector
+                     , Zeno.Execution.Types
+                     , Zeno.Execution.LoweredDesign
+                     , Zeno.Execution.Composite
+                     , Zeno.Execution.Resolution
+                     , Zeno.Execution.StepCompiler
+                     , Zeno.Execution.AMS
+                     , Zeno.Execution.Sparse
+                     , Zeno.Execution.AC
+                     , Zeno.Execution.AC.Types
+                     , Zeno.Execution.AC.ComplexSolver
+                     , Zeno.Execution.AC.TermPlot
+                     , Zeno.Execution.DC
+                     , Zeno.Execution.DC.Types
+                     , Zeno.Execution.DC.TermPlot
+                     , Zeno.Execution.FFT
+                     , Zeno.Execution.FFT.Types
+                     , Zeno.Execution.FFT.TermPlot
+                     , Zeno.Execution.Meas
+                     , Zeno.Execution.Meas.Types
+                     , Zeno.Execution.Meas.TermPlot
+                     , Zeno.Execution.TF
+                     , Zeno.Execution.TF.Types
+                     , Zeno.Execution.TF.TermPlot
+                     , Zeno.Execution.Engine
+                     , Zeno.Execution.FST
+                     , Zeno.Execution.VM
+                     , Zeno.Execution.Monad
+                     , Zeno.Execution.HostCall
+                     , Zeno.Execution.Format
+                     , Zeno.Execution.TextIO
+                     , Zeno.Execution.Reflection
+                     , Zeno.Execution.Env
+                     , Zeno.Execution.FixedPkg
+                     , Zeno.Execution.VectorPkg
+                     , Zeno.Execution.VecOps
+                     , Zeno.Execution.AsciiWave
+                     , Zeno.Execution.Disasm
+                     , Zeno.Backend.C.Types
+                     , Zeno.Backend.C.ConstPool
+                     , Zeno.Backend.C.RegAccess
+                     , Zeno.Backend.C.VectorExpr
+                     , Zeno.Backend.C.Runtime
+                     , Zeno.Backend.C.RuntimeOps
+                     , Zeno.Backend.C.RuntimeVec
+                     , Zeno.Backend.C.RuntimeHost
+                     , Zeno.Backend.C.FST
+                     , Zeno.Backend.C.AMS
+                     , Zeno.Backend.C.Expr
+                     , Zeno.Backend.C.ControlFlow
+                     , Zeno.Backend.C.Emit
+                     , Zeno.FST.Types
+                     , Zeno.FST.Varint
+                     , Zeno.FST.FastLZ
+                     , Zeno.FST.Header
+                     , Zeno.FST.Geometry
+                     , Zeno.FST.Hierarchy
+                     , Zeno.FST.VCDATA
+  other-modules:       Zeno.Frontend.Token
+                     , Zeno.Frontend.Combinators
+                     , Zeno.Semantic.SymbolTable
+                     , Zeno.Semantic.Env
+                     , Zeno.Semantic.Overload
+                     , Zeno.Semantic.NameResolve
+                     , Zeno.Semantic.Decl
+                     , Zeno.Semantic.Expr
+                     , Zeno.Semantic.Stmt
+                     , Zeno.Semantic.RAST
+                     , Zeno.Semantic.StdLib.Embedded
+                     , Zeno.Semantic.StdLib.Sources
+                     , Zeno.Semantic.BitStrings
+                     , Zeno.Semantic.OverloadResolver
+                     , Zeno.Elaboration.IR.Core
+                     , Zeno.Elaboration.IR.CombinatorialDAG
+                     , Zeno.Elaboration.IR.FSMLowering
+                     , Zeno.Elaboration.Intrinsics
+                     , Zeno.Optimization.ProcessCombining
+                     , Zeno.Optimization.DeadSignalElimination
+                     , Zeno.Execution.StepCompiler.Target
+                     , Zeno.Execution.StepCompiler.PureArith
+                     , Zeno.Execution.StepCompiler.PureMem
+                     , Zeno.Execution.StepCompiler.PureVec
+                     , Zeno.Execution.StepCompiler.Pure
+                     , Zeno.Execution.StepCompiler.Process
+                     , Zeno.Execution.StepCompiler.Comb
+                     , Zeno.Elaboration.Utils
+                     , Zeno.Elaboration.StaticEval
+                     , Zeno.Elaboration.TypeInference
+                     , Zeno.Elaboration.Resolver
+                     , Zeno.Elaboration.Expr
+                     , Zeno.Elaboration.Decl
+                     , Zeno.Elaboration.Overload
+                     , Zeno.Elaboration.Structure
+                     , Zeno.Elaboration.Stmt
+                     , Zeno.Elaboration.AMS.BranchEquations
+  build-depends:       base >=4.7 && <5
+                     , text >=1.2 && <3
+                     , containers >=0.6 && <0.9
+                     , mtl >=2.2 && <2.4
+                     , array >=0.5 && <0.6
+                     , time >=1.8 && <1.16
+                     , bytestring >=0.10 && <0.13
+                     , directory >=1.3 && <1.4
+                     , process >=1.6 && <1.7
+  hs-source-dirs:      src
+  if impl(ghc)
+    hs-source-dirs:    src-compat/ghc
+  else
+    hs-source-dirs:    src-compat/mhs
+  default-language:    Haskell2010
+
+executable zeno
+  main-is:             Main.hs
+  ghc-options:         -threaded -rtsopts
+  if !os(darwin)
+    ghc-options:       -optl-s
+  build-depends:       base >=4.7 && <5
+                     , text >=1.2 && <3
+                     , containers >=0.6 && <0.9
+                     , mtl >=2.2 && <2.4
+                     , array >=0.5 && <0.6
+                     , zeno
+                     , time >=1.8 && <1.16
+                     , bytestring >=0.10 && <0.13
+  hs-source-dirs:      app
+  default-language:    Haskell2010
+
+test-suite zeno-test
+  type:                exitcode-stdio-1.0
+  main-is:             Spec.hs
+  other-modules:       VMTest
+                     , CTest
+                     , ElabTest
+                     , FSTTest
+                     , OptimizerTest
+                     , ClockGatingTest
+                     , FFTTest
+                     , MeasTest
+                     , TFTest
+                     , LibraryTest
+  build-depends:       base >=4.7 && <5
+                     , text >=1.2 && <3
+                     , containers >=0.6 && <0.9
+                     , mtl >=2.2 && <2.4
+                     , array >=0.5 && <0.6
+                     , directory >=1.3 && <1.4
+                     , process >=1.6 && <1.7
+                     , zeno
+                     , time >=1.8 && <1.16
+                     , bytestring >=0.10 && <0.13
+  hs-source-dirs:      test
+  ghc-options:         -threaded
+  default-language:    Haskell2010

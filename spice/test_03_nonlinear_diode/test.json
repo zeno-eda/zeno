@@ -1,0 +1,14 @@
+{
+    "name": "03_nonlinear_diode",
+    "description": "Nonlinear Shockley exponential diode charging an RC load",
+    "vhd_file": "diode_rectifier.vhd",
+    "top_entity": "diode_rectifier",
+    "cir_file": "diode_rectifier.cir",
+    "stop_time": "30ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 3.0e-8,
+    "zeno_var": "v_out",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.3,
+    "max_rel_linf_pct": 0.8
+}

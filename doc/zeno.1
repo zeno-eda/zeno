@@ -1,0 +1,358 @@
+.TH ZENO 1 "" "zeno 0.1.0.0" "User Commands"
+.SH NAME
+zeno \- VHDL-2019 and VHDL-AMS discrete-event and continuous-time simulator
+.SH SYNOPSIS
+.B zeno
+.RI [ OPTIONS ]
+.I file.vhd
+\&...
+.br
+.B zeno
+.BR \-V " | " \-\-version
+.br
+.B zeno
+.B \-\-help
+.SH DESCRIPTION
+.B zeno
+is a pure-Haskell VHDL-2019 (IEEE 1076-2019) and VHDL-AMS (IEEE 1076.1-2017)
+compiler and mixed-signal simulator.
+.PP
+When invoked with one or more VHDL source files and no
+.B \-\-top
+option,
+.B zeno
+performs lexical, syntactic, and semantic analysis and exits without
+simulating.
+When
+.B \-\-top
+is provided, it elaborates the hierarchy, applies SSA and inter-process
+optimizations, lowers the design to
+.IR LoweredDesign ,
+and simulates using either the built-in virtual machine
+.RB ( \-\-backend\ vm ,
+default) or a compiled native C99 executable
+.RB ( \-\-backend\ c ).
+.PP
+The 29 standard
+.B std
+and
+.B ieee
+packages (including fixed-point, floating-point, and VHDL-AMS physical
+disciplines) are embedded in the binary and lazily compiled on demand.
+Input files and
+.B \-\-work
+library segments are automatically dependency-ordered across libraries unless
+.B \-\-no\-auto\-order
+is specified.
+.SH OPTIONS
+.SS "General Options"
+.TP
+.B \-\-help
+Display usage information and exit with status 0.
+.TP
+.BR \-V ", " \-\-version
+Display the version string
+.RB ( "zeno 0.1.0.0" )
+and exit with status 0.
+.TP
+.BI \-\-top\  entity
+Specify the top-level entity or configuration to elaborate and simulate.
+If omitted, only syntax and semantic checking is performed.
+.TP
+.BI \-\-stop\-time\  time
+Set simulation stop time.
+Accepts an integer (in femtoseconds) or a value with units
+.BR fs ", " ps ", " ns ", " us ", " ms ", or " s
+(default:
+.BR 1ms ).
+.TP
+.B \-\-no\-opt
+Disable ahead-of-time IR optimization passes (subprogram inlining and SSA
+optimizations).
+.TP
+.BI \-\-dasm\  [target]
+Disassemble elaborated IR for processes and subprograms and exit.
+.I target
+may be a process ID, process path, subprogram name, or
+.B all
+(default).
+.SS "Library Resolution & Ordering"
+.TP
+.BR \-L\  \fIdir\fP ", " \-\-lib\-path\  \fIdir\fP
+Add a VHDL library search directory or explicit
+.IB lib = dir
+mapping (repeatable).
+Also accepts attached forms
+.RI ( \-Ldir ,
+.RI \-L=dir ,
+.IR \-\-lib\-path=dir ).
+.TP
+.BI \-\-work\  lib
+Set the target logical VHDL library for subsequent input files on the command
+line (positional; repeatable; default:
+.BR work ).
+Also accepts
+.IR \-\-work=lib .
+.TP
+.B \-\-no\-auto\-order
+Preserve exact command-line file and library order instead of topologically
+sorting compilation units and libraries by dependencies.
+.SS "Backends & Foreign Functions"
+.TP
+.BI \-\-backend\  target
+Select execution or code-generation backend:
+.B vm
+(default),
+.BR c ,
+or
+.B wasmgc
+(currently a
+.I LoweredDesign
+validation stub).
+.TP
+.BR \-o\  \fIfile\fP ", " \-\-output\  \fIfile\fP
+Write the compiled backend artifact to
+.IR file .
+When
+.B \-\-backend
+is omitted,
+.B \-o
+infers
+.B wasmgc
+for
+.I .wasm
+paths and
+.B c
+otherwise.
+Cannot be combined with
+.BR \-\-backend\ vm .
+.TP
+.BI \-\-vhpi\  file
+Link a C source, object file, or shared library for
+.B VHPIDIRECT
+foreign subprograms (repeatable; supported on
+.B \-\-backend c
+only).
+.SS "Tracing & Diagnostics"
+.TP
+.B \-\-trace\-all
+Trace all signals and quantities to the waveform file (default).
+.TP
+.B \-\-trace\-none
+Disable waveform tracing to maximize simulation throughput.
+.TP
+.BI \-\-trace\-sig\  path
+Trace specific hierarchical signals matching
+.IR path
+(supports
+.B *
+wildcards, e.g.
+.IR top.clk* ;
+repeatable).
+.TP
+.BI \-\-wave\  file
+Output FST waveform file path (default:
+.IR waveform.fst ).
+.TP
+.B \-\-ascii\-wave
+Print a compact ASCII waveform timeline (or ASCII plot in AC/DC/FFT modes)
+to standard output.
+.TP
+.BI \-\-log\-level\  level
+Set minimum severity threshold for VHDL
+.B report
+and
+.B assert
+messages:
+.B note
+(default),
+.B warning
+.RB ( warn ),
+.BR error ,
+.BR failure ,
+or
+.B none
+.RB ( quiet ).
+Also accepts
+.IR \-\-log\-level=level .
+.SS "Small-Signal AC Analysis (VM Backend)"
+.TP
+.BI \-\-ac\  "fmt N f1 f2"
+Run small-signal AC frequency sweep around the DC operating point where
+.I fmt
+is
+.BR dec ", " oct ", or " lin ,
+.I N
+is the point count, and
+.IR f1 ", " f2
+are start/stop frequencies (supports
+.BR Hz ", " kHz ", " MHz ", " GHz ).
+Shorthand
+.BI \-\-ac\  "f1 f2"
+defaults to
+.BR "dec 10" .
+.TP
+.BI \-\-ac\-out\  file
+Output CSV path for AC frequency response data (default:
+.IR ac_response.csv ).
+.TP
+.BI \-\-ac\-in\  quantity
+Designate the AC stimulus input quantity.
+.TP
+.BI \-\-ac\-sig\  quantity
+Specify an observed AC output quantity (repeatable).
+.SS "DC Parameter Sweep & Transfer Function (VM Backend)"
+.TP
+.BI \-\-dc\  "fmt N src start stop"
+Run a nonlinear DC parameter sweep of source
+.I src
+using
+.BR lin ", " dec ", or " oct
+spacing with
+.I N
+points.
+Fixed-step syntax:
+.BI \-\-dc\  "src start stop step" .
+.TP
+.BI \-\-dc2\  "src start stop step"
+Specify a secondary nested DC parameter sweep.
+.TP
+.BI \-\-dc\-out\  file
+Output CSV path for DC sweep results (default:
+.IR dc_sweep.csv ).
+.TP
+.BI \-\-dc\-sig\  quantity
+Specify an observed DC output quantity (repeatable).
+.TP
+.BI \-\-tf\  "out in"
+Compute small-signal DC transfer function gain, input resistance, and
+Thevenin output resistance from input source
+.I in
+to output
+.IR out .
+.TP
+.BI \-\-tf\-out\  file
+Output CSV path for DC transfer function metrics.
+.SS "Transient FFT & Waveform Measurements"
+.TP
+.BI \-\-fft\  quantity
+Run transient FFT and distortion analysis (THD, SINAD, ENOB, SFDR) on
+.I quantity
+(supported on
+.B vm
+and
+.B c
+backends).
+.TP
+.BI \-\-fft\-start\  time ", " \-\-fft\-stop\  time
+Specify start and stop times for the FFT window.
+.TP
+.BI \-\-fft\-points\  N
+Set FFT size (power of 2; default:
+.BR 2048 ).
+.TP
+.BI \-\-fft\-window\  type
+Select FFT window function:
+.BR hann " (default), " hamming ", " blackman ", " flattop ", or " rect .
+.TP
+.BI \-\-fft\-out\  file
+Output CSV path for FFT spectrum data (default:
+.IR fft_spectrum.csv ).
+.TP
+.BI \-\-meas\-delay\  "trig v1 targ v2"
+Measure propagation delay between level crossings.
+.TP
+.BI \-\-meas\-rise\  "sig [vLo vHi]" ", " \-\-meas\-fall\  "sig [vHi vLo]"
+Measure rise or fall time (default 10%\-90% / 90%\-10%).
+.TP
+.BI \-\-meas\-width\  "sig th" ", " \-\-meas\-period\  "sig [th]" ", " \-\-meas\-freq\  "sig [th]"
+Measure pulse width, period, and frequency at threshold
+.IR th .
+.TP
+.BI \-\-meas\-max\  sig ", " \-\-meas\-min\  sig ", " \-\-meas\-pp\  sig
+Measure peak maximum, peak minimum, and peak-to-peak amplitude.
+.TP
+.BI \-\-meas\-avg\  sig ", " \-\-meas\-rms\  sig ", " \-\-meas\-integ\  sig
+Measure continuous trapezoidal average, quadratic RMS, and definite integral.
+.TP
+.BI \-\-meas\-settle\  "sig [tol]" ", " \-\-meas\-overshoot\  sig
+Measure settling time (default 2% tolerance) and percentage overshoot.
+.TP
+.BI \-\-meas\-from\  time ", " \-\-meas\-to\  time
+Restrict transient measurements to the specified time window.
+.TP
+.BI \-\-meas\-out\  file
+Output CSV path for transient measurement results.
+.SH ENVIRONMENT
+.TP
+.B ZENO_LIB_PATH
+Search-path-separated list of VHDL library directories or
+.IB lib = dir
+mappings.
+Searched after CLI
+.B \-L
+entries and
+.IR ./.zeno/libs ,
+and before user XDG data directories
+.RI ( $XDG_DATA_HOME/zeno/libs ,
+.IR ~/.local/share/zeno/libs )
+and system directories
+.RI ( /usr/local/share/zeno/libs ,
+.IR /usr/share/zeno/libs ).
+.TP
+.B CC
+Overrides the C99 compiler invoked by
+.B \-\-backend c
+(otherwise probes
+.BR gcc ", " clang ", and " cc ).
+.TP
+.B ZENO_DAG_LIMIT\fR, \fBZENO_MAX_VEC_WIDTH
+Optional integer overrides controlling combinatorial DAG evaluation limits and
+lowered vector register widths.
+.SH EXIT STATUS
+Exits with
+.B 0
+on
+.BR \-\-help ,
+.BR \-V / \-\-version ,
+a clean check-only run, or a passing simulation; exits non-zero on CLI usage
+errors, lexical/parse/semantic errors, missing files, backend failures, or
+VHDL assertion failures.
+.SH EXAMPLES
+.PP
+Syntax and semantic check only:
+.RS
+.nf
+zeno design.vhd testbench.vhd
+.fi
+.RE
+.PP
+Run a VM simulation with a custom stop time and FST output:
+.RS
+.nf
+zeno design.vhd testbench.vhd \-\-top tb \-\-stop\-time 10us \-\-wave wave.fst
+.fi
+.RE
+.PP
+Compile a standalone C99 simulator binary with VHPIDIRECT FFI:
+.RS
+.nf
+zeno rtl.vhd tb.vhd \-\-top tb \-\-backend c \-\-vhpi ffi.c \-o sim_tb
+.fi
+.RE
+.PP
+Compile units into a named library and resolve external libraries:
+.RS
+.nf
+zeno \-L ./libs \-\-work mylib pkg.vhd \-\-work work top.vhd \-\-top top
+.fi
+.RE
+.SH SEE ALSO
+.BR gcc (1),
+.BR clang (1)
+.SH AUTHOR
+Tom Dixon <tomgdixon@gmail.com>
+.SH COPYRIGHT
+Copyright 2026 Tom Dixon.
+Licensed under the Apache License, Version 2.0 (see
+.IR LICENSE ).

@@ -1,0 +1,14 @@
+{
+  "name": "10_dc_transfer_function",
+  "description": "Nonlinear Diode Attenuator Small-Signal DC Transfer Function (.tf)",
+  "cir_file": "diode_tf.cir",
+  "vhd_file": "diode_tf.vhd",
+  "top_entity": "diode_tf",
+  "analysis": "tf",
+  "tf_out": "v_out",
+  "tf_in": "v_in",
+  "tf_csv": "zeno_tf.csv",
+  "spice_dat": "diode_tf.cir",
+  "max_rel_l2_pct": 0.05,
+  "max_rel_linf_pct": 0.05
+}

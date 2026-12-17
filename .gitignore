@@ -1,0 +1,42 @@
+# Haskell / Cabal / MicroCabal build outputs
+dist/
+dist-newstyle/
+dist-mcabal/
+dist-prof/
+.ghc.environment.*
+cabal.project.local*
+
+# Object files and linker artifacts
+*.o
+*.hi
+*.dyn_o
+*.dyn_hi
+e~*
+
+# Waveform, simulation, and log outputs
+*.fst
+*.vcd
+*.log
+*.cf
+output.dat
+work/
+spice/*/*.csv
+spice/*/*.png
+
+# Test-generated scratch outputs
+test/vhdl_suite/tmp.txt
+test_bit_vector_textio.txt
+test_endfile.txt
+test_numeric_std_textio.txt
+test_static.txt
+test_std_logic_textio.txt
+test_textio.txt
+tb.cfg
+tb.uart0_rx.log
+tb.uart1_rx.log
+neo
+neo.c
+
+# Python & local tooling caches
+__pycache__/
+*.pyc

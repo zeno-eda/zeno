@@ -1,0 +1,14 @@
+{
+    "name": "02_rlc_resonance",
+    "description": "2nd-order underdamped LC resonance (Q = 5.0, f0 = 159 MHz)",
+    "vhd_file": "rlc_resonance.vhd",
+    "top_entity": "rlc_resonance",
+    "cir_file": "rlc_resonance.cir",
+    "stop_time": "40ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 4.0e-8,
+    "zeno_var": "v_c",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.5,
+    "max_rel_linf_pct": 1.0
+}

@@ -1,0 +1,14 @@
+{
+    "name": "01_rc_step",
+    "description": "1st-order RC exponential step transient (tau = 10 ns)",
+    "vhd_file": "rc_step.vhd",
+    "top_entity": "rc_step",
+    "cir_file": "rc_step.cir",
+    "stop_time": "50ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 5.0e-8,
+    "zeno_var": "v_c",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.2,
+    "max_rel_linf_pct": 0.5
+}

@@ -1,0 +1,12 @@
+# Use indentation step 4 (only 2 or 4 are accepted; default is 2).
+indentation = 4
+
+# Break lines that run past column 100 rather than 80 (default is 80).
+column-limit = 100
+
+# Start each line of a broken list or import/export list with its comma (default is false).
+leading-commas = true
+
+# Start each line of a broken type signature with its arrow (default is false).
+leading-arrows = true
+

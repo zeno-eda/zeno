@@ -1,0 +1,11 @@
+* Benchmark 01: RC Step Transient Response
+V1 in 0 PULSE(0 10 0 1p 1p 100n 200n)
+R1 in out 1k
+C1 out 0 10p
+
+.control
+tran 10p 50n
+wrdata output.dat v(out)
+quit
+.endc
+.end

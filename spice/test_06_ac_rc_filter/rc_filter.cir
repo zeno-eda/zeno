@@ -1,0 +1,11 @@
+* Benchmark 06: RC Filter Small-Signal AC Frequency Response
+V1 in 0 dc 0 ac 1 0
+R1 in out 1k
+C1 out 0 10n
+
+.control
+ac dec 10 10 10meg
+wrdata output.dat vdb(out) vp(out)
+quit
+.endc
+.end

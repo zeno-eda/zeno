@@ -1,0 +1,23 @@
+{
+  "name": "09_transient_meas",
+  "description": "2-Stage RC Delay Network with Automated Transient Measurements",
+  "cir_file": "buffer_meas.cir",
+  "vhd_file": "buffer_meas.vhd",
+  "top_entity": "buffer_meas",
+  "analysis": "meas",
+  "stop_time": "80ns",
+  "meas_args": [
+    "--meas-delay", "v_c1", "2.5", "v_c2", "2.5",
+    "--meas-rise", "v_c2", "0.5", "4.5",
+    "--meas-max", "v_c2",
+    "--meas-avg", "v_c2",
+    "--meas-rms", "v_c2"
+  ],
+  "meas_csv": "zeno_meas.csv",
+  "spice_dat": "output.dat",
+  "zeno_var": "v_c2",
+  "t_start_sec": 0.0,
+  "t_end_sec": 80e-9,
+  "max_rel_l2_pct": 0.5,
+  "max_rel_linf_pct": 1.0
+}

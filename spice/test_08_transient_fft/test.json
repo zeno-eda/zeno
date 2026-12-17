@@ -1,0 +1,19 @@
+{
+    "name": "08_transient_fft",
+    "description": "Non-Linear Resonant Diode Clipper Transient Waveform & FFT Spectrum",
+    "analysis": "fft",
+    "vhd_file": "diode_fft.vhd",
+    "top_entity": "diode_fft",
+    "cir_file": "diode_fft.cir",
+    "stop_time": "50ns",
+    "t_start_sec": 1.0e-10,
+    "t_end_sec": 5.0e-8,
+    "zeno_var": "v_c",
+    "fft_sig": "v_c",
+    "fft_points": 2048,
+    "fft_window": "hann",
+    "fft_csv": "zeno_fft.csv",
+    "spice_dat": "output.dat",
+    "max_rel_l2_pct": 0.2,
+    "max_rel_linf_pct": 1.5
+}

@@ -1,0 +1,12 @@
+* Benchmark 02: Underdamped RLC Second-Order Resonator
+V1 in 0 PULSE(0 5 0 1p 1p 100n 200n)
+R1 in n1 20
+L1 n1 out 100n
+C1 out 0 10p
+
+.control
+tran 10p 40n
+wrdata output.dat v(out)
+quit
+.endc
+.end

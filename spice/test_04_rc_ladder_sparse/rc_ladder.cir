@@ -1,0 +1,33 @@
+* Benchmark 04: 8-Stage Distributed RC Ladder
+V1 in 0 PULSE(0 10 0 1p 1p 100n 200n)
+
+R1 in n1 500
+C1 n1 0 2p
+
+R2 n1 n2 500
+C2 n2 0 2p
+
+R3 n2 n3 500
+C3 n3 0 2p
+
+R4 n3 n4 500
+C4 n4 0 2p
+
+R5 n4 n5 500
+C5 n5 0 2p
+
+R6 n5 n6 500
+C6 n6 0 2p
+
+R7 n6 n7 500
+C7 n7 0 2p
+
+R8 n7 n8 500
+C8 n8 0 2p
+
+.control
+tran 10p 60n
+wrdata output.dat v(n8)
+quit
+.endc
+.end

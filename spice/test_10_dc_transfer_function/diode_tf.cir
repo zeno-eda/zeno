@@ -1,0 +1,8 @@
+* Benchmark 10: Nonlinear Exponential Diode Attenuator DC Transfer Function (.tf)
+Vin in 0 DC 2.0
+R1 in out 1k
+D1 out 0 DMOD
+R2 out 0 2k
+.model DMOD D(IS=1e-14 N=1)
+.tf V(out) Vin
+.end
