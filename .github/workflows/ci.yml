@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: GHC Build & Test
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up GHC and Cabal
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.14.1"
+          cabal-version: "latest"
+
+      - name: Cache dist-newstyle
+        uses: actions/cache@v4
+        with:
+          path: dist-newstyle
+          key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('zeno.cabal') }}
+
+      - name: Check package metadata and source tarball
+        run: |
+          cabal user-config init -f
+          cabal check
+          cabal sdist
+
+      - name: Build library, executable, and test suite
+        run: cabal build --offline all --enable-tests
+
+      - name: Run Haskell test suite (cabal test)
+        run: cabal test --offline
+
+      - name: Run VHDL integration suite (run_tests.sh)
+        run: |
+          ZENO_CMD=$(cabal -v0 list-bin exe:zeno)
+          export ZENO_CMD
+          ./run_tests.sh | tee /tmp/vhdl_suite.log
+          ! grep -q '\[FAIL\]' /tmp/vhdl_suite.log

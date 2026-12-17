@@ -1,0 +1,129 @@
+name: Release Static Binaries & Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x86_64
+            tar_arch: linux-x86_64
+            nfpm_arch: x86_64
+          - runner: ubuntu-24.04-arm
+            arch: aarch64
+            tar_arch: linux-arm64
+            nfpm_arch: arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read package version
+        id: meta
+        run: |
+          VERSION=$(awk '/^version:/ {print $2; exit}' zeno.cabal)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Build static musl/int-native binary in Alpine
+        run: |
+          mkdir -p dist/pkg
+          docker run --rm \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "${{ github.workspace }}:/work" \
+            -w /work \
+            benz0li/ghc-musl:9.14.1-int-native \
+            sh -euc '
+              cabal user-config init -f
+              cabal build --enable-executable-static --offline -O1 exe:zeno
+              BIN=$(cabal -v0 list-bin exe:zeno)
+              cp "$BIN" dist/pkg/zeno
+            '
+          strip dist/pkg/zeno
+          file dist/pkg/zeno
+          ! ldd dist/pkg/zeno 2>&1 | grep -q "=>"
+
+      - name: Smoke-test static binary (VM and C backend)
+        run: |
+          ./dist/pkg/zeno --version
+          TMP_DIR=$(mktemp -d)
+          cp examples/01_buck_converter/*.vhd "$TMP_DIR/"
+          (
+            cd "$TMP_DIR"
+            "${{ github.workspace }}/dist/pkg/zeno" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --trace-none --stop-time 1us
+            "${{ github.workspace }}/dist/pkg/zeno" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --backend c --trace-none --stop-time 1us
+          )
+          rm -rf "$TMP_DIR"
+
+      - name: Package .tar.gz, .deb, and .rpm
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAR_ARCH: ${{ matrix.tar_arch }}
+          NFPM_ARCH: ${{ matrix.nfpm_arch }}
+        run: |
+          mkdir -p dist/release
+
+          # .tar.gz archive
+          STAGE="dist/pkg/zeno-${VERSION}-${TAR_ARCH}"
+          mkdir -p "$STAGE/doc"
+          cp dist/pkg/zeno "$STAGE/zeno"
+          cp LICENSE README.md CHANGELOG.md "$STAGE/"
+          cp doc/zeno.1 "$STAGE/doc/"
+          cp -a examples "$STAGE/"
+          tar -C dist/pkg -czf "dist/release/zeno-${VERSION}-${TAR_ARCH}.tar.gz" "zeno-${VERSION}-${TAR_ARCH}"
+
+          # .deb and .rpm via nFPM
+          sed -i "s/^version:.*/version: \"${VERSION}\"/" packaging/nfpm.yaml
+          gzip -n -k -c doc/zeno.1 > dist/pkg/zeno.1.gz
+          curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${NFPM_ARCH}.tar.gz" \
+            | tar -xz -C /tmp nfpm
+          /tmp/nfpm pkg -f packaging/nfpm.yaml -p deb -t dist/release/
+          /tmp/nfpm pkg -f packaging/nfpm.yaml -p rpm -t dist/release/
+          ls -lh dist/release/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zeno-${{ matrix.tar_arch }}
+          path: dist/release/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release-files
+        run: |
+          sha256sum zeno-* zeno_* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*
