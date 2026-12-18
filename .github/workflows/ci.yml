@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up GHC and Cabal
         uses: haskell-actions/setup@v2
@@ -26,7 +26,7 @@ jobs:
           cabal-version: "latest"
 
       - name: Cache dist-newstyle
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: dist-newstyle
           key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('zeno.cabal') }}
