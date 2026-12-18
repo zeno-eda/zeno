@@ -18,6 +18,7 @@ module Zeno.Backend.C.Emit
     , findCCompiler
     , runCBackend
     , runCBackendWithTraj
+    , runCBackendWithTrajHook
     )
 where
 
@@ -28,6 +29,7 @@ import Data.Char (toLower)
 import Data.Foldable (mapM_)
 -- External libraries
 import qualified Data.IntMap.Strict as IM
+import qualified Data.IntSet as IS
 import Data.List (foldl', intercalate, isInfixOf, isSuffixOf)
 import Data.Maybe (listToMaybe)
 import qualified Data.Text as T
@@ -121,7 +123,8 @@ prepareCDesign cfg ld
                 }
     where
         errs = validateLoweredDesign ld
-        plan = analyzeCStorage ld
+        rawPlan = analyzeCStorage ld
+        plan = rawPlan{cspTrajRegs = IS.fromList (ccTrajRegs cfg)}
         pool = collectDesignBlobs ld
         subReg = buildSubRegistry ld
         totalProcs = designProcCount ld
@@ -461,18 +464,36 @@ runCBackendWithTraj
     -> Int
     -> LoweredDesign
     -> IO (Either String (IM.IntMap [(Double, Double)]))
-runCBackendWithTraj cfg mOutPath stopTimeFs ld = case mOutPath of
+runCBackendWithTraj = runCBackendWithTrajHook (pure ())
+
+-- | Variant of 'runCBackendWithTraj' that invokes @onCompiled@ immediately
+-- after C emission or native compilation completes (before launching simulation).
+runCBackendWithTrajHook
+    :: IO ()
+    -> CConfig
+    -> Maybe FilePath
+    -> Int
+    -> LoweredDesign
+    -> IO (Either String (IM.IntMap [(Double, Double)]))
+runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
     Just outPath
         | ".c" `isSuffixOf` map toLower outPath -> case emitCDesign cfg ld of
             Left err -> pure (Left err)
             Right cSrc -> do
                 TLIO.writeFile outPath cSrc
+                onCompiled
                 pure (Right IM.empty)
         | otherwise -> do
             mCc <- findCCompiler (ccCompiler cfg)
             case mCc of
                 Left err -> pure (Left err)
-                Right ccPath -> fmap (const IM.empty) <$> buildBinary cfg ccPath outPath ld
+                Right ccPath -> do
+                    res <- buildBinary cfg ccPath outPath ld
+                    case res of
+                        Left err -> pure (Left err)
+                        Right () -> do
+                            onCompiled
+                            pure (Right IM.empty)
     Nothing -> do
         mCc <- findCCompiler (ccCompiler cfg)
         case mCc of
@@ -489,6 +510,7 @@ runCBackendWithTraj cfg mOutPath stopTimeFs ld = case mOutPath of
                 case compRes of
                     Left err -> pure (Left err)
                     Right () -> do
+                        onCompiled
                         ec <- rawSystem exePath runArgs
                         case ec of
                             ExitSuccess

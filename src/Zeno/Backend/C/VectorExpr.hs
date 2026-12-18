@@ -79,7 +79,7 @@ emitVectorInstr plan mode = \case
     LoadLastValueVec kind width sig dest ->
         Just (emitLoadLast (vecOffOf sig) (vecOffOf dest) sig (vecWordCount kind width))
     ScheduleAssignVec kind width src tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             emitCombVecCopy (vecOffOf src) tgt (vecWordCount kind width) False pid multiSigs
         _
             | tgt >= 0
@@ -115,7 +115,7 @@ emitVectorInstr plan mode = \case
                         <> curPidExpr mode
                         <> ");"
     ScheduleSliceAssignVec kind dw sw src bnds tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             let dstPtrExpr
                     | tgt >= 0 && not (IS.member tgt multiSigs) =
                         "sim->g_vec + " <> showT (vecOffOf tgt) <> "U"
@@ -485,7 +485,7 @@ emitVectorInstr plan mode = \case
                     <> showT eNW
                     <> "U); }"
     ScheduleAssignVecArray kind elemW arrLen src tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             emitCombVecCopy
                 (vecArrOff src)
                 tgt
@@ -505,7 +505,7 @@ emitVectorInstr plan mode = \case
                     <> curPidExpr mode
                     <> ");"
     ScheduleVecElem kind width src idx tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             let dstPtrExpr
                     | tgt >= 0 && not (IS.member tgt multiSigs) =
                         "sim->g_vec + " <> showT (vecOffOf tgt) <> "U"
@@ -545,7 +545,7 @@ emitVectorInstr plan mode = \case
                     <> curPidExpr mode
                     <> ");"
     ScheduleVecArrayElem kind elemW arrLen src offsetIdx tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             let eNW = vecWordCount kind elemW
                 (drvBind, elemPtr) = combArrElemPtr tgt eNW pid multiSigs
              in line $
@@ -576,7 +576,7 @@ emitVectorInstr plan mode = \case
                     <> curPidExpr mode
                     <> ");"
     ScheduleVecArraySlice kind elemW sw arrLen src offsetIdx bnds tgt delay -> Just $ case mode of
-        ModeCombNode pid multiSigs ->
+        ModeCombNode pid multiSigs _ ->
             let eNW = vecWordCount kind elemW
                 (drvBind, elemPtr) = combArrElemPtr tgt eNW pid multiSigs
                 idxBind = "int64_t _z_idx = (" <> emitReadI64 plan mode offsetIdx <> "); "

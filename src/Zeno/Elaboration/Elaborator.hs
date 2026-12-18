@@ -451,15 +451,32 @@ elaborateRDesignState optimize config mTopLevel (RAST.RDesignFile runits) resMap
                         , slot <- [idx .. idx + typeSlotCount vt - 1]
                         ]
                             ++ filter (>= 0) (daeRegs ++ amsExtraRegs)
+                tracedBaseSet = Set.fromList (map tsIndex (esTraceMap finalState_))
+                tracedAllSlots =
+                    Set.fromList
+                        [ slot
+                        | (idx, vt, _) <- Map.elems (esGlobalEnv finalState_)
+                        , Set.member idx tracedBaseSet
+                        , slot <- [idx .. idx + typeSlotCount vt - 1]
+                        ]
+                observableRoots =
+                    Set.unions
+                        [ tracedBaseSet
+                        , tracedAllSlots
+                        , Set.fromList (filter (>= 0) (daeRegs ++ amsExtraRegs))
+                        , Set.fromList (IM.keys (esFileInfos finalState_))
+                        ]
                 subprogMap =
                     Map.fromList
                         [(subRenderedName sub', sub') | sub' <- Map.elems (esSubprogIR finalState_)]
                 (nextMem, combinedProcessList) =
                     optimizeElaboratedProcesses
                         optimize
+                        (config /= TraceNone)
                         nextMem_initial
                         subprogMap
                         fixedIndices
+                        observableRoots
                         (esTraceMap finalState_)
                         (esProcesses finalState_)
                 !globalRegTypes = esRegTypes finalState_

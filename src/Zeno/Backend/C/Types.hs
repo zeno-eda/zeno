@@ -189,6 +189,8 @@ data CStoragePlan = CStoragePlan
       -- ^ Per-register inferred write 'TypeTag' ('TyGeneric' if mixed/polymorphic).
     , cspMultiDriverSigs :: !IS.IntSet
       -- ^ Signal register indices with multiple resolved drivers.
+    , cspTrajRegs :: !IS.IntSet
+      -- ^ Register indices inspected at runtime by trajectory capture.
     }
     deriving (Show)
 
@@ -264,6 +266,7 @@ analyzeCStorage ld =
         , cspContigProtected = contigProtected
         , cspWriteTags = propagatedWrites
         , cspMultiDriverSigs = IS.fromList (IM.keys (ldDrivers ld))
+        , cspTrajRegs = IS.empty
         }
     where
         totalMem = max 1 (ldTotalMemSize ld)

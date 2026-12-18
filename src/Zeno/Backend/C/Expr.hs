@@ -72,6 +72,7 @@ import Zeno.Backend.C.ConstPool
 import Zeno.Backend.C.RegAccess
     ( CEmitMode (..)
     , RegRef (..)
+    , bankScalarLValue
     , cBool
     , cTagConst
     , classifyRegRef
@@ -358,7 +359,7 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                     (emitReadF64 plan mode srcIdx <> " * " <> emitReadF64 plan mode argIdx)
 
         emitScheduleScalar src tgt delay = case mode of
-            ModeCombNode pid multiSigs
+            ModeCombNode pid multiSigs _
                 | tgt >= 0 && not (IS.member tgt multiSigs) -> emitMove plan mode src tgt
                 | otherwise ->
                     line $
@@ -442,7 +443,7 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                         <> "if (zeno_tag_is_gc(_z_hv.tag)) zeno_gc_release_cow(_z_hv.v.gc); }"
 
         emitScheduleArrayAssign src idx tgt delay = case mode of
-            ModeCombNode pid multiSigs ->
+            ModeCombNode pid multiSigs _ ->
                 emitCombCowWrite
                     tgt
                     pid
@@ -469,7 +470,7 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                         <> "); }"
 
         emitScheduleSliceAssign src sIdx eIdx bIdx arrDw slDw tgt delay = case mode of
-            ModeCombNode pid multiSigs ->
+            ModeCombNode pid multiSigs _ ->
                 emitCombCowWrite
                     tgt
                     pid
@@ -513,7 +514,7 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                         <> "); }"
 
         emitScheduleArraySliceAssign src arrIdx sIdx eIdx bIdx arrDw slDw tgt delay = case mode of
-            ModeCombNode pid multiSigs ->
+            ModeCombNode pid multiSigs _ ->
                 let tgtExpr
                         | tgt >= 0 && not (IS.member tgt multiSigs) = showT tgt
                         | otherwise =
@@ -705,18 +706,23 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
         offsetReg r k = if r < 0 then r - k else r + k
 
 emitMove :: CStoragePlan -> CEmitMode -> MemIndex -> MemIndex -> TB.Builder
-emitMove plan mode rs rd = case (classifyRegRef mode rs, classifyRegRef mode rd) of
-    (RegGlobal gs, RegGlobal gd) -> case (regLocAt plan gs, regLocAt plan gd) of
-        (Just (CRegLoc BankI64 i1 _), Just (CRegLoc BankI64 i2 _)) -> copyScalar "sim->g_i64" i1 i2
-        (Just (CRegLoc BankF64 i1 _), Just (CRegLoc BankF64 i2 _)) -> copyScalar "sim->g_f64" i1 i2
-        (Just (CRegLoc BankU8 i1 _), Just (CRegLoc BankU8 i2 _)) -> copyScalar "sim->g_u8" i1 i2
-        (Just (CRegLoc BankI32 i1 _), Just (CRegLoc BankI32 i2 _)) -> copyScalar "sim->g_i32" i1 i2
+emitMove plan mode rs rd = case (staticRef (classifyRegRef mode rs), staticRef (classifyRegRef mode rd)) of
+    (Just (isStkS, gs), Just (isStkD, gd)) -> case (regLocAt plan gs, regLocAt plan gd) of
+        (Just (CRegLoc b1 i1 _), Just (CRegLoc b2 i2 _))
+            | b1 == b2
+            , b1 `elem` [BankI64, BankF64, BankU8, BankI32] ->
+                let srcLVal = bankScalarLValue isStkS b1 i1 gs
+                    dstLVal = bankScalarLValue isStkD b2 i2 gd
+                 in if srcLVal == dstLVal
+                        then mempty
+                        else line $ dstLVal <> " = " <> srcLVal <> ";"
         _ -> emitWriteSlotMode plan mode rd (emitReadSlotMode plan mode rs)
     _ -> emitWriteSlotMode plan mode rd (emitReadSlotMode plan mode rs)
     where
-        copyScalar arr i1 i2
-            | i1 == i2 = mempty
-            | otherwise = line $ arr <> "[" <> showT i2 <> "] = " <> arr <> "[" <> showT i1 <> "];"
+        staticRef = \case
+            RegGlobal g -> Just (False, g)
+            RegStack g -> Just (True, g)
+            _ -> Nothing
 
 emitCastToInt :: CStoragePlan -> CEmitMode -> TypeTag -> MemIndex -> MemIndex -> TB.Builder
 emitCastToInt plan mode dstTag s rd =
@@ -1985,28 +1991,33 @@ emitBinOp plan mode op s1 s2 rd = case op of
         if s1 == s2
             then wI64 TyBool "0"
             else wBool $ "((" <> rI s1 <> ") != 0) != ((" <> rI s2 <> ") != 0)"
-    _ | op `elem` [OpEq, OpNeq] -> case (classifyRegRef mode s1, classifyRegRef mode s2) of
-        (RegGlobal g1, RegGlobal g2) -> case (regLocAt plan g1, regLocAt plan g2) of
-            (Just (CRegLoc BankF64 _ _), Just (CRegLoc BankF64 _ _)) ->
-                cmpF (if op == OpEq then "==" else "!=")
-            (Just (CRegLoc b1 _ t1), Just (CRegLoc b2 _ t2))
-                | b1 == b2
-                , t1 == t2
-                , b1 `elem` [BankI64, BankI32, BankU8] ->
-                    if t1 == TyBool
-                        then
-                            let eqSym = if op == OpEq then "==" else "!="
-                             in wBool $
-                                    "(("
-                                        <> rI s1
-                                        <> ") != 0) "
-                                        <> eqSym
-                                        <> " (("
-                                        <> rI s2
-                                        <> ") != 0)"
-                        else cmpI (if op == OpEq then "==" else "!=") (op == OpEq)
-            _ -> eqSlot (op == OpNeq)
-        _ -> eqSlot (op == OpNeq)
+    _ | op `elem` [OpEq, OpNeq] ->
+        let staticIdx = \case
+                RegGlobal g -> Just g
+                RegStack g -> Just g
+                _ -> Nothing
+         in case (staticIdx (classifyRegRef mode s1), staticIdx (classifyRegRef mode s2)) of
+                (Just g1, Just g2) -> case (regLocAt plan g1, regLocAt plan g2) of
+                    (Just (CRegLoc BankF64 _ _), Just (CRegLoc BankF64 _ _)) ->
+                        cmpF (if op == OpEq then "==" else "!=")
+                    (Just (CRegLoc b1 _ t1), Just (CRegLoc b2 _ t2))
+                        | b1 == b2
+                        , t1 == t2
+                        , b1 `elem` [BankI64, BankI32, BankU8] ->
+                            if t1 == TyBool
+                                then
+                                    let eqSym = if op == OpEq then "==" else "!="
+                                     in wBool $
+                                            "(("
+                                                <> rI s1
+                                                <> ") != 0) "
+                                                <> eqSym
+                                                <> " (("
+                                                <> rI s2
+                                                <> ") != 0)"
+                                else cmpI (if op == OpEq then "==" else "!=") (op == OpEq)
+                    _ -> eqSlot (op == OpNeq)
+                _ -> eqSlot (op == OpNeq)
     _ | op `elem` [OpEqBitVec, OpEqLogicVec, OpEqString] -> eqSlot False
     _ | op `elem` [OpNeqBitVec, OpNeqLogicVec, OpNeqString] -> eqSlot True
     _ | Just kc <- dynCmpCode op -> dynCmp kc

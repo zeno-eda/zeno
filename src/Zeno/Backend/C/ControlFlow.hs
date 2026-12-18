@@ -23,14 +23,14 @@ module Zeno.Backend.C.ControlFlow
 where
 
 -- Standard Libraries
-import Data.Array (bounds, elems, (!))
+import Data.Array (assocs, bounds, elems, (!))
 import Data.Bits (setBit, shiftR, (.&.))
 import qualified Data.ByteString as BS
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import Data.List (foldl', nub, sort, sortBy)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (mapMaybe)
+import Data.Maybe (mapMaybe, maybeToList)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Lazy as TL
@@ -55,6 +55,7 @@ import Zeno.Backend.C.Expr
     , lookupConstComp
     , regLocAt
     )
+import Zeno.Backend.C.RegAccess (stackLocalName)
 import Zeno.Backend.C.Types
     ( CRegBank (..)
     , CRegLoc (..)
@@ -83,19 +84,27 @@ import Zeno.Elaboration.IR
     , ParamInfo (..)
     , ParamMode (..)
     , ProcessID
+    , RampDesc (..)
     , SignalFanout (..)
+    , SlewDesc (..)
+    , StepLimitDesc (..)
+    , TraceSignal (tsIndex)
     , TypeTag (..)
     , Value (..)
     , VecRepKind (..)
+    , collectInstsRegs
+    , getUses
     , logic9ToWord8
     , lowerProcessBlocks
     )
 import Zeno.Lowering.Design
-    ( LoweredCombDAG (..)
+    ( LoweredAMS (..)
+    , LoweredCombDAG (..)
     , LoweredCombNode (..)
     , LoweredDesign (..)
     , LoweredProcess (..)
     , LoweredSubprogram (..)
+    , LoweredZtf (..)
     , ParamPassKind (..)
     , ParamSlotSpec (..)
     )
@@ -251,12 +260,15 @@ collectDesignFnUnits optLevel plan pool subReg ld =
             plan
             pool
             subReg
+            nonStackGlobal
             multiDriverSigs
-            (elems (lcdNodes (ldCombDAG ld)))
-        ++ emitProcFunctions optLevel plan pool subReg procs
+            combNodes
+        ++ emitProcFunctions optLevel plan pool subReg nonStackGlobal procs
     where
         procs = allProcsOrdered ld
+        combNodes = elems (lcdNodes (ldCombDAG ld))
         multiDriverSigs = IS.fromList (IM.keys (ldDrivers ld))
+        nonStackGlobal = collectGlobalNonStackRegs plan subReg procs combNodes ld
 
 wrapOptTier :: Int -> TB.Builder -> (Int, TB.Builder)
 wrapOptTier optLevel body =
@@ -1678,32 +1690,340 @@ emitSubTables subReg =
                     <> "}"
                     <> (if i + 1 < length coroSubs then "," else "")
 
+-- | Collect all registers that cannot be promoted to function-local C stack scalars.
+collectGlobalNonStackRegs
+    :: CStoragePlan
+    -> CSubRegistry
+    -> [LoweredProcess]
+    -> [LoweredCombNode]
+    -> LoweredDesign
+    -> IS.IntSet
+collectGlobalNonStackRegs plan subReg procs combNodes ld =
+    IS.unions
+        [ cspContigProtected plan
+        , cspMultiDriverSigs plan
+        , cspTrajRegs plan
+        , ldTrackedSignals ld
+        , IS.fromList [r | (r, _) <- ldInitValues ld]
+        , IS.fromList (map tsIndex (ldTraceMap ld))
+        , IS.fromList (IM.keys (ldCombinedFanout ld))
+        , IS.fromList (IM.keys (ldFileInfos ld))
+        , clkRegs
+        , combDagRegs
+        , pureSubRegs
+        , coroSubRegs
+        , amsRegs
+        , multiFnRegs
+        ]
+    where
+        cgi = ldClockGuards ld
+        clkRegs =
+            IS.fromList $
+                map cgClockSig (cgiGuards cgi)
+                    ++ [gs | ClockGuard _ cs _ <- cgiGuards cgi, (gs, _) <- cs]
+                    ++ IM.keys (cgiRisingEdge cgi)
+        combDagRegs =
+            IS.fromList $
+                concatMap lcnTargets combNodes
+                    ++ [r | (r, deps) <- assocs (lcdSignalDepsArray (ldCombDAG ld)), not (null deps)]
+        pureSubRegs =
+            IS.unions
+                [ let fBase = maybe 0 id (cseStaticBase e)
+                   in IS.filter (>= 0) $
+                        collectInstsRegs
+                            [ remapPureInstr fBase inst
+                            | b <- elems (lsubBlocks (cseSub e))
+                            , inst <- bbInsts b
+                            ]
+                | e <- csrPureSubs subReg
+                ]
+        coroSubRegs =
+            IS.unions
+                [ IS.filter (>= 0) $
+                    collectInstsRegs
+                        [inst | b <- elems (lsubBlocks (cseSub e)), inst <- bbInsts b]
+                | e <- csrCoroSubs subReg
+                ]
+        amsRegs = amsNonStackRegs (ldAMS ld)
+
+        unitRegSets =
+            [ IS.filter (>= 0) (collectInstsRegs (lcnInstrs node))
+            | node <- combNodes
+            ]
+                ++ [ IS.filter (>= 0) (collectInstsRegs (elems (lpInsts proc)))
+                   | proc <- procs
+                   ]
+        addUnitCounts !counts rSet =
+            IS.foldl' (\m r -> IM.insertWith (+) r (1 :: Int) m) counts rSet
+        refCounts = foldl' addUnitCounts IM.empty unitRegSets
+        multiFnRegs = IM.keysSet (IM.filter (> 1) refCounts)
+
+-- | Collect all registers referenced anywhere by the VHDL-AMS DAE subsystem.
+amsNonStackRegs :: LoweredAMS -> IS.IntSet
+amsNonStackRegs ams
+    | not (lamsActive ams) = IS.empty
+    | otherwise =
+        IS.unions
+            [ IS.filter (>= 0) (collectInstsRegs (elems (lamsFusedInsts ams)))
+            , IS.fromList $
+                filter (>= 0) $
+                    map fst (lamsStaticConsts ams)
+                        ++ lamsUniqueQuants ams
+                        ++ IM.keys (lamsDotCanon ams)
+                        ++ IM.elems (lamsDotCanon ams)
+                        ++ lamsAlgRegs ams
+                        ++ concatMap (\(a, b) -> [a, b]) (lamsDiffPairs ams)
+                        ++ lamsEquResRegs ams
+                        ++ concatMap (\(a, b) -> [a, b]) (lamsIntegPairs ams)
+                        ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsDelayTriples ams)
+                        ++ concatMap (\s -> [slewSrc s, slewRise s, slewFall s, slewDest s]) (lamsSlewDescs ams)
+                        ++ concatMap (\r -> [rampSig r, rampTr r, rampTf r, rampDest r]) (lamsRampDescs ams)
+                        ++ concatMap (\z -> [lztfSrcReg z, lztfDestReg z]) (lamsZtfDescs ams)
+                        ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsAboveTriples ams)
+                        ++ concatMap (\l -> [sldQuantity l, sldLimit l]) (lamsLimitDescs ams)
+                        ++ [lamsDomainReg ams, lamsFreqReg ams]
+                        ++ Map.elems (lamsNodePotentials ams)
+            ]
+
+-- | Compute the subset of registers in @cblks@ safe to promote to C stack locals.
+analyzeFnStackLocals
+    :: CStoragePlan -> IS.IntSet -> [CBlock] -> IS.IntSet
+analyzeFnStackLocals _ _ [] = IS.empty
+analyzeFnStackLocals plan globalExcluded cblks
+    | IS.null candidates = IS.empty
+    | otherwise = IS.difference candidates forbiddenLive
+    where
+        isPromotableBank r = case regLocAt plan r of
+            Just (CRegLoc bank _ _) ->
+                bank == BankI64 || bank == BankF64 || bank == BankU8 || bank == BankI32
+            Nothing -> False
+
+        allInsts = [inst | CBlock _ insts _ <- cblks, inst <- insts]
+        termRegs = concatMap termAllRegs cblks
+            where
+                termAllRegs (CBlock _ _ term) = case term of
+                    CBBCoroCall _ acts rdest _ -> rdest : acts
+                    CBBTerm (TermBranch c _ _) -> [c]
+                    CBBTerm (TermWait sigs mTo _) -> maybeToList mTo ++ sigs
+                    _ -> []
+
+        rawExcludedInst :: Instr -> [MemIndex]
+        rawExcludedInst = \case
+            ScheduleAssign _ t _ -> [t]
+            ScheduleArrayAssign _ _ t _ -> [t]
+            ScheduleSliceAssign _ _ _ _ _ _ t _ -> [t]
+            ScheduleArraySliceAssign _ _ _ _ _ _ _ t _ -> [t]
+            ScheduleAssignVec _ _ s t _ -> [s, t]
+            ScheduleSliceAssignVec _ _ _ s _ t _ -> [s, t]
+            ScheduleAssignVecArray _ _ _ s t _ -> [s, t]
+            ScheduleVecElem _ _ _ _ t _ -> [t]
+            ScheduleVecArrayElem _ _ _ s _ t _ -> [s, t]
+            ScheduleVecArraySlice _ _ _ _ s _ _ t _ -> [s, t]
+            Resolve _ drvs d -> d : drvs
+            ResolveVec _ _ drvs d -> d : drvs
+            Wait sigs _ -> sigs
+            LoadEvent sig _ -> [sig]
+            LoadLastValue sig _ -> [sig]
+            LoadLastEvent sig _ -> [sig]
+            LoadLastActive sig _ -> [sig]
+            LoadActive sig _ -> [sig]
+            LoadTransaction sig _ -> [sig]
+            LoadQuiet sig _ _ -> [sig]
+            LoadStable sig _ _ -> [sig]
+            LoadDriving sig _ -> [sig]
+            LoadDrivingValue sig _ -> [sig]
+            LoadGCField h _ _ -> [h]
+            StoreGCField h _ _ -> [h]
+            LoadGCElem h _ _ -> [h]
+            StoreGCElem h _ _ -> [h]
+            FreeGC h -> [h]
+            CopyMem s d cnt ->
+                [s .. s + max 0 (cnt - 1)] ++ [d .. d + max 0 (cnt - 1)]
+            AllocGC s cnt _ -> [s .. s + max 0 (cnt - 1)]
+            Equ r1 r2 d -> [r1, r2, d]
+            Above q t _ -> [q, t]
+            Dot q d -> [q, d]
+            Integ q d -> [q, d]
+            Delayed q t d -> [q, t, d]
+            Tolerance q d -> [q, d]
+            Slew q m d -> [q, m, d]
+            Laplace q p d -> [q, p, d]
+            ZTransform q p d -> [q, p, d]
+            Break sens elems mCond ->
+                sens ++ concatMap (\(q, v) -> [q, v]) elems ++ maybeToList mCond
+            Phi d args -> d : map snd args
+            Call (NativeIntrinsic (IntrinForeign _)) acts d -> d : acts
+            _ -> []
+
+        rawExcludedTerm :: CBlockTerm -> [MemIndex]
+        rawExcludedTerm = \case
+            CBBCoroCall _ acts rdest _ -> rdest : acts
+            CBBTerm (TermWait sigs _ _) -> sigs
+            _ -> []
+
+        localRawExcluded =
+            IS.fromList $
+                concatMap rawExcludedInst allInsts
+                    ++ concatMap (\(CBlock _ _ t) -> rawExcludedTerm t) cblks
+
+        allMentioned =
+            IS.filter (>= 0) $
+                foldl' (flip IS.insert) (collectInstsRegs allInsts) termRegs
+
+        !candidates =
+            IS.filter
+                (\r -> isPromotableBank r && IS.notMember r globalExcluded && IS.notMember r localRawExcluded)
+                allMentioned
+
+        -- Backward liveness across CBlocks restricted to @candidates@.
+        scalarKillDef :: Instr -> Maybe MemIndex
+        scalarKillDef = \case
+            BinOp _ _ _ d -> Just d
+            UnOp _ _ d -> Just d
+            LoadConst _ d -> Just d
+            Move _ d -> Just d
+            LoadArray _ _ _ _ d -> Just d
+            LoadSlice _ _ _ _ _ _ d -> Just d
+            LoadRecordField _ _ d -> Just d
+            LoadGCField _ _ d -> Just d
+            LoadArrayAttr _ _ _ d -> Just d
+            LoadGCElem _ _ d -> Just d
+            Image _ _ d -> Just d
+            Value _ _ d -> Just d
+            LoadEvent _ d -> Just d
+            LoadLastValue _ d -> Just d
+            LoadLastEvent _ d -> Just d
+            LoadLastActive _ d -> Just d
+            LoadActive _ d -> Just d
+            LoadTransaction _ d -> Just d
+            LoadQuiet _ _ d -> Just d
+            LoadStable _ _ d -> Just d
+            LoadDriving _ d -> Just d
+            LoadDrivingValue _ d -> Just d
+            EnumToInt _ d -> Just d
+            IntToEnum _ d -> Just d
+            Cast _ _ d -> Just d
+            VecLoadElem _ _ _ _ d -> Just d
+            VecReduceSlice _ _ _ _ _ d -> Just d
+            LoadVecArrayElem _ _ _ _ _ d -> Just d
+            Call (NativeIntrinsic intrin) _ d -> case intrin of
+                IntrinNow -> Just d
+                IntrinMath1 _ -> Just d
+                IntrinMath2 _ -> Just d
+                IntrinMinMax _ -> Just d
+                IntrinFixedPkg _ -> Just d
+                IntrinVectorPkg _ -> Just d
+                IntrinReflection _ -> Just d
+                _ -> Nothing
+            _ -> Nothing
+
+        blockTransfer (CBlock bid insts term) =
+            let (succs, termUseList, termKill) = case term of
+                    CBBCoroCall _ acts rdest resumeBB -> ([resumeBB], acts, Just rdest)
+                    CBBTerm (TermJump tgt) -> ([tgt], [], Nothing)
+                    CBBTerm (TermBranch c t f) -> ([t, f], [c], Nothing)
+                    CBBTerm (TermWait _ mTo resumeBB) -> ([resumeBB], maybeToList mTo, Nothing)
+                    _ -> ([], [], Nothing)
+                !gen0 = IS.fromList (filter (`IS.member` candidates) termUseList)
+                !kill0 = case termKill of
+                    Just d | IS.member d candidates -> IS.singleton d
+                    _ -> IS.empty
+                stepInst inst (!g, !k) =
+                    let (g1, k1) = case scalarKillDef inst of
+                            Just d | IS.member d candidates -> (IS.delete d g, IS.insert d k)
+                            _ -> (g, k)
+                        !g2 =
+                            foldl'
+                                (\acc u -> if IS.member u candidates then IS.insert u acc else acc)
+                                g1
+                                (getUses inst)
+                     in (g2, k1)
+                (!blkGen, !blkKill) = foldr stepInst (gen0, kill0) insts
+             in (bid, succs, blkGen, blkKill)
+
+        blockSpecs = reverse (map blockTransfer cblks)
+        initLiveMap = IM.fromList [(bid, blkGen) | (bid, _, blkGen, _) <- blockSpecs]
+
+        fixLive !liveMap =
+            let step (!changed, !m) (bid, succs, blkGen, blkKill) =
+                    let !liveOut =
+                            foldl'
+                                (\acc s -> IS.union acc (IM.findWithDefault IS.empty s m))
+                                IS.empty
+                                succs
+                        !liveInNew = IS.union blkGen (IS.difference liveOut blkKill)
+                        !liveInOld = IM.findWithDefault IS.empty bid m
+                     in if liveInNew == liveInOld
+                            then (changed, m)
+                            else (True, IM.insert bid liveInNew m)
+                (!didChange, !nextMap) = foldl' step (False, liveMap) blockSpecs
+             in if didChange then fixLive nextMap else nextMap
+
+        finalLiveMap = fixLive initLiveMap
+        yieldEntries =
+            0
+                : [ r
+                  | CBlock _ _ t <- cblks
+                  , r <- case t of
+                        CBBCoroCall _ _ _ resumeBB -> [resumeBB]
+                        CBBTerm (TermWait _ _ resumeBB) -> [resumeBB]
+                        _ -> []
+                  ]
+        forbiddenLive =
+            foldl'
+                (\acc bid -> IS.union acc (IM.findWithDefault IS.empty bid finalLiveMap))
+                IS.empty
+                yieldEntries
+
+-- | Emit C99 stack variable declarations for promoted scalar temporaries.
+emitStackLocalDecls :: CStoragePlan -> IS.IntSet -> TB.Builder
+emitStackLocalDecls plan locs
+    | IS.null locs = mempty
+    | otherwise = foldMap declOne (IS.toAscList locs)
+    where
+        declOne r = case regLocAt plan r of
+            Just (CRegLoc BankI64 _ _) -> decl "int64_t" "0"
+            Just (CRegLoc BankF64 _ _) -> decl "double" "0.0"
+            Just (CRegLoc BankU8 _ _) -> decl "uint8_t" "0"
+            Just (CRegLoc BankI32 _ _) -> decl "int32_t" "0"
+            _ -> mempty
+            where
+                v = stackLocalName r
+                decl ty z =
+                    TB.fromText
+                        ("    " <> ty <> " " <> v <> " = " <> z <> "; (void)" <> v <> ";\n")
+
 emitCombFunctions
     :: Int
     -> CStoragePlan
     -> CConstPool
     -> CSubRegistry
     -> IS.IntSet
+    -> IS.IntSet
     -> [LoweredCombNode]
     -> [(Int, TB.Builder)]
-emitCombFunctions optLevel plan pool subReg multiSigs = map emitOne
+emitCombFunctions optLevel plan pool subReg globalExcl multiSigs = map emitOne
     where
         emitOne node =
-            wrapOptTier
-                optLevel
-                ( emitLinearBlockFnWith
-                    plan
-                    pool
-                    subReg
-                    (ModeCombNode (lcnProcID node) multiSigs)
-                    ("ZENO_DESIGN_FN void comb_fn_" <> showT (lcnID node))
-                    (lcnInstrs node)
-                )
+            let blks = lowerProcessBlocks (lcnInstrs node)
+                cblks = map (\b -> CBlock (bbId b) (bbInsts b) (CBBTerm (bbTerm b))) blks
+                locs = analyzeFnStackLocals plan globalExcl cblks
+                mode = ModeCombNode (lcnProcID node) multiSigs locs
+                hdr =
+                    TB.fromText
+                        ("ZENO_DESIGN_FN void comb_fn_" <> showT (lcnID node) <> "(ZenoSim *sim) {\n")
+                        <> emitStackLocalDecls plan locs
+                fnBody = case blks of
+                    [BasicBlock _ bInsts term]
+                        | term == TermHalt || term == TermStop || term == TermReturn ->
+                            foldMap (emitInstr plan pool subReg mode) bInsts <> "}\n\n"
+                    _ -> emitCBlocks plan pool subReg mode (-1) cblks <> "}\n\n"
+             in wrapOptTier optLevel (hdr <> fnBody)
 
 -- | Emit a self-contained void function executing an arbitrary linear/branching IR sequence.
 emitLinearBlockFn :: CStoragePlan -> CConstPool -> CSubRegistry -> T.Text -> [Instr] -> TB.Builder
 emitLinearBlockFn plan pool subReg fnDeclPrefix =
-    emitLinearBlockFnWith plan pool subReg (ModeCombNode (-1) IS.empty) fnDeclPrefix
+    emitLinearBlockFnWith plan pool subReg (ModeCombNode (-1) IS.empty IS.empty) fnDeclPrefix
 
 emitLinearBlockFnWith
     :: CStoragePlan -> CConstPool -> CSubRegistry -> CEmitMode -> T.Text -> [Instr] -> TB.Builder
@@ -1767,8 +2087,14 @@ emitCoroSubFunctions optLevel plan pool subReg = map emitOne (csrCoroSubs subReg
                     (TB.fromText hdr <> emitCBlocks plan pool subReg mode (-1) cblks <> "}\n\n")
 
 emitProcFunctions
-    :: Int -> CStoragePlan -> CConstPool -> CSubRegistry -> [LoweredProcess] -> [(Int, TB.Builder)]
-emitProcFunctions optLevel plan pool subReg procs = map emitOne (zip [0 ..] procs)
+    :: Int
+    -> CStoragePlan
+    -> CConstPool
+    -> CSubRegistry
+    -> IS.IntSet
+    -> [LoweredProcess]
+    -> [(Int, TB.Builder)]
+emitProcFunctions optLevel plan pool subReg globalExcl procs = map emitOne (zip [0 ..] procs)
     where
         emitOne (pidx, proc) =
             let pathComment =
@@ -1777,16 +2103,21 @@ emitProcFunctions optLevel plan pool subReg procs = map emitOne (zip [0 ..] proc
                         <> " (pid="
                         <> showT (lpID proc)
                         <> ") */\n"
+                cblks = splitBlocksAtCoroCalls subReg (elems (lpBlocks proc))
+                locs = analyzeFnStackLocals plan globalExcl cblks
                 hdr =
                     pathComment
                         <> "ZENO_DESIGN_FN void proc_fn_"
                         <> showT pidx
                         <> "(ZenoSim *sim) {\n"
-                cblks = splitBlocksAtCoroCalls subReg (elems (lpBlocks proc))
-                mode = ModeProcess (lpID proc) pidx
+                mode = ModeProcess (lpID proc) pidx locs
              in wrapOptTier
                     optLevel
-                    (TB.fromText hdr <> emitCBlocks plan pool subReg mode pidx cblks <> "}\n\n")
+                    ( TB.fromText hdr
+                        <> emitStackLocalDecls plan locs
+                        <> emitCBlocks plan pool subReg mode pidx cblks
+                        <> "}\n\n"
+                    )
 
 data CBlockTerm
     = CBBTerm !BBTerminator

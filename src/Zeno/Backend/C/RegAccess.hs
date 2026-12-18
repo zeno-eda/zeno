@@ -17,6 +17,8 @@ module Zeno.Backend.C.RegAccess
     , classifyRegRef
     , regLocAt
     , sigIdxExpr
+    , stackLocalName
+    , bankScalarLValue
     , cTagConst
     , emitReadSlotExpr
     , emitReadSlotMode
@@ -58,10 +60,10 @@ import Zeno.Elaboration.IR (MemIndex, ProcessID, TypeTag (..))
 
 -- | Execution context in which an instruction is emitted.
 data CEmitMode
-    = -- | Sequential process carrying original 'ProcessID' and dense table index.
-      ModeProcess !ProcessID !Int
-    | -- | Combinational DAG node carrying owner 'ProcessID' and multi-driver signal set.
-      ModeCombNode !ProcessID !IS.IntSet
+    = -- | Sequential process carrying original 'ProcessID', dense table index, and stack locals.
+      ModeProcess !ProcessID !Int !IS.IntSet
+    | -- | Combinational DAG node carrying owner 'ProcessID', multi-driver set, and stack locals.
+      ModeCombNode !ProcessID !IS.IntSet !IS.IntSet
     | -- | Pure non-recursive subprogram operating on static remapped global storage.
       ModePureSub
     | -- | Coroutine subprogram carrying zero-based offsets of 'PassBySignalRef' params.
@@ -72,16 +74,42 @@ data CEmitMode
 data RegRef
     = -- | Static global register index into 'CStoragePlan'.
       RegGlobal !MemIndex
+    | -- | Function-local C stack variable (@_zl_<r>@).
+      RegStack !MemIndex
     | -- | Coroutine frame local value slot (@frame->dyn_slots[off]@).
       RegLocal !Int
     | -- | Coroutine frame by-reference signal index slot.
       RegSigParam !Int
     deriving (Show, Eq)
 
--- | Classify a 'MemIndex' as global, coroutine-local, or signal-ref parameter.
+-- | Stack-promoted register set active in the current emission context.
+modeStackLocals :: CEmitMode -> IS.IntSet
+modeStackLocals = \case
+    ModeProcess _ _ locs -> locs
+    ModeCombNode _ _ locs -> locs
+    _ -> IS.empty
+
+-- | C99 identifier for a stack-promoted local register.
+stackLocalName :: MemIndex -> T.Text
+stackLocalName r = "_zl_" <> showT r
+
+-- | C99 lvalue for a static scalar bank location (global array slot or C stack local).
+bankScalarLValue :: Bool -> CRegBank -> Int -> MemIndex -> T.Text
+bankScalarLValue True _ _ r = stackLocalName r
+bankScalarLValue False bank idx _ = case bank of
+    BankI64 -> "sim->g_i64[" <> showT idx <> "]"
+    BankF64 -> "sim->g_f64[" <> showT idx <> "]"
+    BankU8 -> "sim->g_u8[" <> showT idx <> "]"
+    BankI32 -> "sim->g_i32[" <> showT idx <> "]"
+    _ -> "sim->g_slots[" <> showT idx <> "]"
+
+-- | Classify a 'MemIndex' as global, stack-local, coroutine-local, or signal-ref parameter.
 classifyRegRef :: CEmitMode -> MemIndex -> RegRef
 classifyRegRef mode r
-    | r >= 0 = RegGlobal r
+    | r >= 0 =
+        if IS.member r (modeStackLocals mode)
+            then RegStack r
+            else RegGlobal r
     | ModeCoroSub sigSet <- mode =
         let off = abs r - 1
          in if IS.member off sigSet then RegSigParam off else RegLocal off
@@ -115,6 +143,7 @@ sigIdxExpr :: CEmitMode -> MemIndex -> T.Text
 sigIdxExpr mode r = case classifyRegRef mode r of
     RegSigParam off -> "(int32_t)frame->dyn_slots[" <> showT off <> "].v.i"
     RegLocal off -> "(int32_t)frame->dyn_slots[" <> showT off <> "].v.i"
+    RegStack g -> showT g
     RegGlobal g -> showT g
 
 -- | C99 enum constant name for a 'TypeTag'.
@@ -145,30 +174,41 @@ cBool b = if b then "true" else "false"
 -- | C expression yielding the current VHDL 'ProcessID'.
 curPidExpr :: CEmitMode -> T.Text
 curPidExpr = \case
-    ModeProcess pid _ -> showT pid
-    ModeCombNode pid _ -> showT pid
+    ModeProcess pid _ _ -> showT pid
+    ModeCombNode pid _ _ -> showT pid
     ModePureSub -> "-1"
     ModeCoroSub _ -> "g_proc_pids[pidx]"
 
 -- | C expression yielding the dense runtime process index (or @UINT32_MAX@).
 curPidxExpr :: CEmitMode -> T.Text
 curPidxExpr = \case
-    ModeProcess _ pidx -> showT pidx
+    ModeProcess _ pidx _ -> showT pidx
     ModeCombNode{} -> "UINT32_MAX"
     ModePureSub -> "UINT32_MAX"
     ModeCoroSub _ -> "pidx"
 
 -- | C expression yielding a 'ZenoSlot' value for a static global register @r@.
 emitReadSlotExpr :: CStoragePlan -> MemIndex -> T.Text
-emitReadSlotExpr plan r = case regLocAt plan r of
+emitReadSlotExpr = emitReadSlotStatic False
+
+emitReadSlotStatic :: Bool -> CStoragePlan -> MemIndex -> T.Text
+emitReadSlotStatic isStack plan r = case regLocAt plan r of
     Just (CRegLoc BankI64 idx tt) ->
-        "zeno_mk_i64(" <> cTagConst tt <> ", sim->g_i64[" <> showT idx <> "])"
+        "zeno_mk_i64(" <> cTagConst tt <> ", " <> bankScalarLValue isStack BankI64 idx r <> ")"
     Just (CRegLoc BankF64 idx _) ->
-        "zeno_mk_f64(sim->g_f64[" <> showT idx <> "])"
+        "zeno_mk_f64(" <> bankScalarLValue isStack BankF64 idx r <> ")"
     Just (CRegLoc BankU8 idx tt) ->
-        "zeno_mk_i64(" <> cTagConst tt <> ", (int64_t)sim->g_u8[" <> showT idx <> "])"
+        "zeno_mk_i64("
+            <> cTagConst tt
+            <> ", (int64_t)"
+            <> bankScalarLValue isStack BankU8 idx r
+            <> ")"
     Just (CRegLoc BankI32 idx tt) ->
-        "zeno_mk_i64(" <> cTagConst tt <> ", (int64_t)sim->g_i32[" <> showT idx <> "])"
+        "zeno_mk_i64("
+            <> cTagConst tt
+            <> ", (int64_t)"
+            <> bankScalarLValue isStack BankI32 idx r
+            <> ")"
     Just (CRegLoc BankSlot idx _) ->
         "sim->g_slots[" <> showT idx <> "]"
     Just (CRegLoc b idx _)
@@ -188,31 +228,37 @@ emitReadSlotExpr plan r = case regLocAt plan r of
 -- | Mode-aware C expression yielding a 'ZenoSlot' for @r@.
 emitReadSlotMode :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text
 emitReadSlotMode plan mode r = case classifyRegRef mode r of
-    RegGlobal g -> emitReadSlotExpr plan g
+    RegGlobal g -> emitReadSlotStatic False plan g
+    RegStack g -> emitReadSlotStatic True plan g
     RegLocal off -> "frame->dyn_slots[" <> showT off <> "]"
     RegSigParam off ->
         "zeno_read_slot(sim, (int32_t)frame->dyn_slots[" <> showT off <> "].v.i)"
 
 -- | Fast boolean C condition expression for static register @r@.
 emitCondExpr :: CStoragePlan -> MemIndex -> T.Text
-emitCondExpr plan r = case regLocAt plan r of
-    Just (CRegLoc BankI64 idx _) -> "(sim->g_i64[" <> showT idx <> "] != 0)"
-    Just (CRegLoc BankU8 idx TyBool) -> "(sim->g_u8[" <> showT idx <> "] != 0)"
-    Just (CRegLoc BankU8 idx TyBit) -> "(sim->g_u8[" <> showT idx <> "] == 1)"
+emitCondExpr = emitCondStatic False
+
+emitCondStatic :: Bool -> CStoragePlan -> MemIndex -> T.Text
+emitCondStatic isStack plan r = case regLocAt plan r of
+    Just (CRegLoc BankI64 idx _) -> "(" <> bankScalarLValue isStack BankI64 idx r <> " != 0)"
+    Just (CRegLoc BankU8 idx TyBool) -> "(" <> bankScalarLValue isStack BankU8 idx r <> " != 0)"
+    Just (CRegLoc BankU8 idx TyBit) -> "(" <> bankScalarLValue isStack BankU8 idx r <> " == 1)"
     Just (CRegLoc BankU8 idx TyLogic) ->
-        "(sim->g_u8[" <> showT idx <> "] == 3 || sim->g_u8[" <> showT idx <> "] == 7)"
+        let v = bankScalarLValue isStack BankU8 idx r
+         in "(" <> v <> " == 3 || " <> v <> " == 7)"
     Just (CRegLoc BankU8 idx TyEnum) ->
-        let v = "sim->g_u8[" <> showT idx <> "]"
+        let v = bankScalarLValue isStack BankU8 idx r
          in "(" <> v <> " == 1 || " <> v <> " == 3 || " <> v <> " == 7)"
     Just (CRegLoc BankI32 idx TyEnum) ->
-        let v = "sim->g_i32[" <> showT idx <> "]"
+        let v = bankScalarLValue isStack BankI32 idx r
          in "(" <> v <> " == 1 || " <> v <> " == 3 || " <> v <> " == 7)"
     _ -> "zeno_cond_true_reg(sim, " <> showT r <> ")"
 
 -- | Mode-aware boolean condition expression for @TermBranch@ / @Assert@.
 emitCondMode :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text
 emitCondMode plan mode r = case classifyRegRef mode r of
-    RegGlobal g -> emitCondExpr plan g
+    RegGlobal g -> emitCondStatic False plan g
+    RegStack g -> emitCondStatic True plan g
     RegLocal off -> "zeno_cond_true(&frame->dyn_slots[" <> showT off <> "])"
     RegSigParam off ->
         "zeno_cond_true_reg(sim, (int32_t)frame->dyn_slots[" <> showT off <> "].v.i)"
@@ -220,56 +266,42 @@ emitCondMode plan mode r = case classifyRegRef mode r of
 -- | Mode-aware C expression reading an @int64_t@ scalar from @r@.
 emitReadI64 :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text
 emitReadI64 plan mode r = case classifyRegRef mode r of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankI64 idx _) -> "sim->g_i64[" <> showT idx <> "]"
-        Just (CRegLoc BankU8 idx _) -> "(int64_t)sim->g_u8[" <> showT idx <> "]"
-        Just (CRegLoc BankI32 idx _) -> "(int64_t)sim->g_i32[" <> showT idx <> "]"
-        Just (CRegLoc BankSlot idx _) -> "sim->g_slots[" <> showT idx <> "].v.i"
-        Just (CRegLoc BankF64 idx _) -> "(int64_t)sim->g_f64[" <> showT idx <> "]"
-        _ -> "0"
+    RegGlobal g -> readStaticI64 False g
+    RegStack g -> readStaticI64 True g
     RegLocal off -> "frame->dyn_slots[" <> showT off <> "].v.i"
     RegSigParam off ->
         "zeno_read_slot(sim, (int32_t)frame->dyn_slots[" <> showT off <> "].v.i).v.i"
+    where
+        readStaticI64 isStack g = case regLocAt plan g of
+            Just (CRegLoc BankI64 idx _) -> bankScalarLValue isStack BankI64 idx g
+            Just (CRegLoc BankU8 idx _) -> "(int64_t)" <> bankScalarLValue isStack BankU8 idx g
+            Just (CRegLoc BankI32 idx _) -> "(int64_t)" <> bankScalarLValue isStack BankI32 idx g
+            Just (CRegLoc BankSlot idx _) -> "sim->g_slots[" <> showT idx <> "].v.i"
+            Just (CRegLoc BankF64 idx _) -> "(int64_t)" <> bankScalarLValue isStack BankF64 idx g
+            _ -> "0"
 
 -- | Mode-aware C expression reading a @double@ scalar from @r@.
 emitReadF64 :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text
 emitReadF64 plan mode r = case classifyRegRef mode r of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankF64 idx _) -> "sim->g_f64[" <> showT idx <> "]"
-        Just (CRegLoc BankSlot idx _) -> "sim->g_slots[" <> showT idx <> "].v.d"
-        Just (CRegLoc BankI64 idx _) -> "(double)sim->g_i64[" <> showT idx <> "]"
-        Just (CRegLoc BankU8 idx _) -> "(double)sim->g_u8[" <> showT idx <> "]"
-        Just (CRegLoc BankI32 idx _) -> "(double)sim->g_i32[" <> showT idx <> "]"
-        _ -> "0.0"
+    RegGlobal g -> readStaticF64 False g
+    RegStack g -> readStaticF64 True g
     RegLocal off -> "frame->dyn_slots[" <> showT off <> "].v.d"
     RegSigParam off ->
         "zeno_read_slot(sim, (int32_t)frame->dyn_slots[" <> showT off <> "].v.i).v.d"
+    where
+        readStaticF64 isStack g = case regLocAt plan g of
+            Just (CRegLoc BankF64 idx _) -> bankScalarLValue isStack BankF64 idx g
+            Just (CRegLoc BankSlot idx _) -> "sim->g_slots[" <> showT idx <> "].v.d"
+            Just (CRegLoc BankI64 idx _) -> "(double)" <> bankScalarLValue isStack BankI64 idx g
+            Just (CRegLoc BankU8 idx _) -> "(double)" <> bankScalarLValue isStack BankU8 idx g
+            Just (CRegLoc BankI32 idx _) -> "(double)" <> bankScalarLValue isStack BankI32 idx g
+            _ -> "0.0"
 
 -- | Mode-aware statement storing an integer expression @expr@ into @r@.
 emitWriteI64 :: CStoragePlan -> CEmitMode -> MemIndex -> TypeTag -> T.Text -> TB.Builder
 emitWriteI64 plan mode r fallbackTag expr = case classifyRegRef mode r of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankI64 idx _) ->
-            line $ "sim->g_i64[" <> showT idx <> "] = (" <> expr <> ");"
-        Just (CRegLoc BankU8 idx _) ->
-            line $ "sim->g_u8[" <> showT idx <> "] = (uint8_t)(" <> expr <> ");"
-        Just (CRegLoc BankI32 idx _) ->
-            line $ "sim->g_i32[" <> showT idx <> "] = (int32_t)(" <> expr <> ");"
-        Just (CRegLoc BankSlot idx _) ->
-            line $
-                "zeno_slot_set_i64(&sim->g_slots["
-                    <> showT idx
-                    <> "], "
-                    <> cTagConst fallbackTag
-                    <> ", ("
-                    <> expr
-                    <> "));"
-                    <> if fallbackTag == TyGeneric || fallbackTag == TyHeapRef
-                        then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
-                        else ""
-        Just (CRegLoc BankF64 idx _) ->
-            line $ "sim->g_f64[" <> showT idx <> "] = (double)(" <> expr <> ");"
-        _ -> mempty
+    RegGlobal g -> writeStaticI64 False g
+    RegStack g -> writeStaticI64 True g
     RegLocal off ->
         line $
             "zeno_slot_set_i64(&frame->dyn_slots["
@@ -288,16 +320,35 @@ emitWriteI64 plan mode r fallbackTag expr = case classifyRegRef mode r of
                 <> ")); zeno_write_slot(sim, (int32_t)frame->dyn_slots["
                 <> showT off
                 <> "].v.i, &_z_tmp); }"
+    where
+        writeStaticI64 isStack g = case regLocAt plan g of
+            Just (CRegLoc BankI64 idx _) ->
+                line $ bankScalarLValue isStack BankI64 idx g <> " = (" <> expr <> ");"
+            Just (CRegLoc BankU8 idx _) ->
+                line $ bankScalarLValue isStack BankU8 idx g <> " = (uint8_t)(" <> expr <> ");"
+            Just (CRegLoc BankI32 idx _) ->
+                line $ bankScalarLValue isStack BankI32 idx g <> " = (int32_t)(" <> expr <> ");"
+            Just (CRegLoc BankSlot idx _) ->
+                line $
+                    "zeno_slot_set_i64(&sim->g_slots["
+                        <> showT idx
+                        <> "], "
+                        <> cTagConst fallbackTag
+                        <> ", ("
+                        <> expr
+                        <> "));"
+                        <> if fallbackTag == TyGeneric || fallbackTag == TyHeapRef
+                            then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
+                            else ""
+            Just (CRegLoc BankF64 idx _) ->
+                line $ bankScalarLValue isStack BankF64 idx g <> " = (double)(" <> expr <> ");"
+            _ -> mempty
 
 -- | Mode-aware statement storing a @double@ expression @expr@ into @r@.
 emitWriteF64 :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> TB.Builder
 emitWriteF64 plan mode r expr = case classifyRegRef mode r of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankF64 idx _) ->
-            line $ "sim->g_f64[" <> showT idx <> "] = (" <> expr <> ");"
-        Just (CRegLoc BankSlot idx _) ->
-            line $ "zeno_slot_set_f64(&sim->g_slots[" <> showT idx <> "], (" <> expr <> "));"
-        _ -> emitWriteI64 plan mode r TyInt ("(int64_t)(" <> expr <> ")")
+    RegGlobal g -> writeStaticF64 False g
+    RegStack g -> writeStaticF64 True g
     RegLocal off ->
         line $ "zeno_slot_set_f64(&frame->dyn_slots[" <> showT off <> "], (" <> expr <> "));"
     RegSigParam off ->
@@ -307,6 +358,13 @@ emitWriteF64 plan mode r expr = case classifyRegRef mode r of
                 <> "); zeno_write_slot(sim, (int32_t)frame->dyn_slots["
                 <> showT off
                 <> "].v.i, &_z_tmp); }"
+    where
+        writeStaticF64 isStack g = case regLocAt plan g of
+            Just (CRegLoc BankF64 idx _) ->
+                line $ bankScalarLValue isStack BankF64 idx g <> " = (" <> expr <> ");"
+            Just (CRegLoc BankSlot idx _) ->
+                line $ "zeno_slot_set_f64(&sim->g_slots[" <> showT idx <> "], (" <> expr <> "));"
+            _ -> emitWriteI64 plan mode r TyInt ("(int64_t)(" <> expr <> ")")
 
 -- | Mode-aware write of a 'ZenoSlot' expression into @d@, marking GC dirty roots.
 emitWriteSlotMode :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> TB.Builder
@@ -318,37 +376,8 @@ emitWriteStaticSlotMode = emitWriteSlotCore False
 
 emitWriteSlotCore :: Bool -> CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> TB.Builder
 emitWriteSlotCore markDirty plan mode d slotExpr = case classifyRegRef mode d of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankI64 idx _) ->
-            line $ "sim->g_i64[" <> showT idx <> "] = (" <> slotExpr <> ").v.i;"
-        Just (CRegLoc BankF64 idx _) ->
-            line $ "sim->g_f64[" <> showT idx <> "] = (" <> slotExpr <> ").v.d;"
-        Just (CRegLoc BankU8 idx _) ->
-            line $ "sim->g_u8[" <> showT idx <> "] = (uint8_t)(" <> slotExpr <> ").v.i;"
-        Just (CRegLoc BankI32 idx _) ->
-            line $ "sim->g_i32[" <> showT idx <> "] = (int32_t)(" <> slotExpr <> ").v.i;"
-        Just (CRegLoc BankSlot idx _) ->
-            wrapTmp $
-                "zeno_slot_copy(&sim->g_slots["
-                    <> showT idx
-                    <> "], &_z_tmp);"
-                    <> if markDirty
-                        then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
-                        else ""
-        Just (CRegLoc b idx _)
-            | Just (isLog, w) <- vecBankInfo b ->
-                wrapTmp $
-                    "zeno_vec_unbox(sim->g_vec + "
-                        <> showT idx
-                        <> "U, &_z_tmp, "
-                        <> cBool isLog
-                        <> ", "
-                        <> showT w
-                        <> "U);"
-        Just (CRegLoc b idx _)
-            | Just _ <- vecArrayBankInfo b ->
-                wrapTmp $ "zeno_vec_array_unbox(sim, " <> showT idx <> "U, &_z_tmp);"
-        _ -> mempty
+    RegGlobal g -> writeSlotStatic False g
+    RegStack g -> writeSlotStatic True g
     RegLocal off ->
         wrapTmp $ "zeno_slot_copy(&frame->dyn_slots[" <> showT off <> "], &_z_tmp);"
     RegSigParam off ->
@@ -356,30 +385,45 @@ emitWriteSlotCore markDirty plan mode d slotExpr = case classifyRegRef mode d of
             "zeno_write_slot(sim, (int32_t)frame->dyn_slots[" <> showT off <> "].v.i, &_z_tmp);"
     where
         wrapTmp stmt = line $ "{ ZenoSlot _z_tmp = (" <> slotExpr <> "); " <> stmt <> " }"
+        writeSlotStatic isStack g = case regLocAt plan g of
+            Just (CRegLoc BankI64 idx _) ->
+                line $ bankScalarLValue isStack BankI64 idx g <> " = (" <> slotExpr <> ").v.i;"
+            Just (CRegLoc BankF64 idx _) ->
+                line $ bankScalarLValue isStack BankF64 idx g <> " = (" <> slotExpr <> ").v.d;"
+            Just (CRegLoc BankU8 idx _) ->
+                line $
+                    bankScalarLValue isStack BankU8 idx g <> " = (uint8_t)(" <> slotExpr <> ").v.i;"
+            Just (CRegLoc BankI32 idx _) ->
+                line $
+                    bankScalarLValue isStack BankI32 idx g <> " = (int32_t)(" <> slotExpr <> ").v.i;"
+            Just (CRegLoc BankSlot idx _) ->
+                wrapTmp $
+                    "zeno_slot_copy(&sim->g_slots["
+                        <> showT idx
+                        <> "], &_z_tmp);"
+                        <> if markDirty
+                            then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
+                            else ""
+            Just (CRegLoc b idx _)
+                | Just (isLog, w) <- vecBankInfo b ->
+                    wrapTmp $
+                        "zeno_vec_unbox(sim->g_vec + "
+                            <> showT idx
+                            <> "U, &_z_tmp, "
+                            <> cBool isLog
+                            <> ", "
+                            <> showT w
+                            <> "U);"
+            Just (CRegLoc b idx _)
+                | Just _ <- vecArrayBankInfo b ->
+                    wrapTmp $ "zeno_vec_array_unbox(sim, " <> showT idx <> "U, &_z_tmp);"
+            _ -> mempty
 
 -- | Run an in-place mutator body with @_z_hp@ pointing to the target 'ZenoSlot'.
 withSlotPtrMode :: CStoragePlan -> CEmitMode -> MemIndex -> TB.Builder -> TB.Builder
 withSlotPtrMode plan mode r body = case classifyRegRef mode r of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankSlot idx _) ->
-            TB.fromText
-                ( "        { ZenoSlot *_z_hp = &sim->g_slots["
-                    <> showT idx
-                    <> "]; zeno_mark_gslot_dirty(sim, "
-                    <> showT idx
-                    <> "U);\n"
-                )
-                <> body
-                <> TB.fromText "        }\n"
-        _ ->
-            TB.fromText
-                ( "        { ZenoSlot _z_hv = "
-                    <> emitReadSlotExpr plan g
-                    <> "; ZenoSlot *_z_hp = &_z_hv;\n"
-                )
-                <> body
-                <> emitWriteSlotMode plan mode g "_z_hv"
-                <> TB.fromText "        }\n"
+    RegGlobal g -> withStatic False g
+    RegStack g -> withStatic True g
     RegLocal off ->
         TB.fromText ("        { ZenoSlot *_z_hp = &frame->dyn_slots[" <> showT off <> "];\n")
             <> body
@@ -394,40 +438,33 @@ withSlotPtrMode plan mode r body = case classifyRegRef mode r of
                 <> body
                 <> line "zeno_write_slot(sim, _z_sg, &_z_hv);"
                 <> TB.fromText "        }\n"
+    where
+        withStatic isStack g = case regLocAt plan g of
+            Just (CRegLoc BankSlot idx _) ->
+                TB.fromText
+                    ( "        { ZenoSlot *_z_hp = &sim->g_slots["
+                        <> showT idx
+                        <> "]; zeno_mark_gslot_dirty(sim, "
+                        <> showT idx
+                        <> "U);\n"
+                    )
+                    <> body
+                    <> TB.fromText "        }\n"
+            _ ->
+                TB.fromText
+                    ( "        { ZenoSlot _z_hv = "
+                        <> emitReadSlotStatic isStack plan g
+                        <> "; ZenoSlot *_z_hp = &_z_hv;\n"
+                    )
+                    <> body
+                    <> emitWriteSlotMode plan mode g "_z_hv"
+                    <> TB.fromText "        }\n"
 
 -- | Inline C statement copying a 'ZenoSlot' variable @varName@ into destination register @d@.
 emitInlineWriteVar :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> T.Text
 emitInlineWriteVar plan mode d varName = case classifyRegRef mode d of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankI64 idx _) -> "sim->g_i64[" <> showT idx <> "] = " <> varName <> ".v.i;"
-        Just (CRegLoc BankF64 idx _) -> "sim->g_f64[" <> showT idx <> "] = " <> varName <> ".v.d;"
-        Just (CRegLoc BankU8 idx _) ->
-            "sim->g_u8[" <> showT idx <> "] = (uint8_t)" <> varName <> ".v.i;"
-        Just (CRegLoc BankI32 idx _) ->
-            "sim->g_i32[" <> showT idx <> "] = (int32_t)" <> varName <> ".v.i;"
-        Just (CRegLoc BankSlot idx _) ->
-            "zeno_slot_copy(&sim->g_slots["
-                <> showT idx
-                <> "], &"
-                <> varName
-                <> "); zeno_mark_gslot_dirty(sim, "
-                <> showT idx
-                <> "U);"
-        Just (CRegLoc b idx _)
-            | Just (isLog, w) <- vecBankInfo b ->
-                "zeno_vec_unbox(sim->g_vec + "
-                    <> showT idx
-                    <> "U, &"
-                    <> varName
-                    <> ", "
-                    <> cBool isLog
-                    <> ", "
-                    <> showT w
-                    <> "U);"
-        Just (CRegLoc b idx _)
-            | Just _ <- vecArrayBankInfo b ->
-                "zeno_vec_array_unbox(sim, " <> showT idx <> "U, &" <> varName <> ");"
-        _ -> "(void)" <> varName <> ";"
+    RegGlobal g -> writeVarStatic False g
+    RegStack g -> writeVarStatic True g
     RegLocal off ->
         "zeno_slot_copy(&frame->dyn_slots[" <> showT off <> "], &" <> varName <> ");"
     RegSigParam off ->
@@ -436,30 +473,45 @@ emitInlineWriteVar plan mode d varName = case classifyRegRef mode d of
             <> "].v.i, &"
             <> varName
             <> ");"
+    where
+        writeVarStatic isStack g = case regLocAt plan g of
+            Just (CRegLoc BankI64 idx _) ->
+                bankScalarLValue isStack BankI64 idx g <> " = " <> varName <> ".v.i;"
+            Just (CRegLoc BankF64 idx _) ->
+                bankScalarLValue isStack BankF64 idx g <> " = " <> varName <> ".v.d;"
+            Just (CRegLoc BankU8 idx _) ->
+                bankScalarLValue isStack BankU8 idx g <> " = (uint8_t)" <> varName <> ".v.i;"
+            Just (CRegLoc BankI32 idx _) ->
+                bankScalarLValue isStack BankI32 idx g <> " = (int32_t)" <> varName <> ".v.i;"
+            Just (CRegLoc BankSlot idx _) ->
+                "zeno_slot_copy(&sim->g_slots["
+                    <> showT idx
+                    <> "], &"
+                    <> varName
+                    <> "); zeno_mark_gslot_dirty(sim, "
+                    <> showT idx
+                    <> "U);"
+            Just (CRegLoc b idx _)
+                | Just (isLog, w) <- vecBankInfo b ->
+                    "zeno_vec_unbox(sim->g_vec + "
+                        <> showT idx
+                        <> "U, &"
+                        <> varName
+                        <> ", "
+                        <> cBool isLog
+                        <> ", "
+                        <> showT w
+                        <> "U);"
+            Just (CRegLoc b idx _)
+                | Just _ <- vecArrayBankInfo b ->
+                    "zeno_vec_array_unbox(sim, " <> showT idx <> "U, &" <> varName <> ");"
+            _ -> "(void)" <> varName <> ";"
 
 -- | Inline C statement storing an @int64_t@ variable @varName@ with C tag @tagName@ into @d@.
 emitInlineWriteI64Var :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> T.Text -> T.Text
 emitInlineWriteI64Var plan mode d tagName varName = case classifyRegRef mode d of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankI64 idx _) -> "sim->g_i64[" <> showT idx <> "] = " <> varName <> ";"
-        Just (CRegLoc BankU8 idx _) ->
-            "sim->g_u8[" <> showT idx <> "] = (uint8_t)" <> varName <> ";"
-        Just (CRegLoc BankI32 idx _) ->
-            "sim->g_i32[" <> showT idx <> "] = (int32_t)" <> varName <> ";"
-        Just (CRegLoc BankSlot idx _) ->
-            "zeno_slot_set_i64(&sim->g_slots["
-                <> showT idx
-                <> "], "
-                <> tagName
-                <> ", "
-                <> varName
-                <> ");"
-                <> if tagName == "ZENO_TAG_HEAP_REF"
-                    then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
-                    else ""
-        Just (CRegLoc BankF64 idx _) ->
-            "sim->g_f64[" <> showT idx <> "] = (double)" <> varName <> ";"
-        _ -> "(void)" <> varName <> ";"
+    RegGlobal g -> writeI64Static False g
+    RegStack g -> writeI64Static True g
     RegLocal off ->
         "zeno_slot_set_i64(&frame->dyn_slots["
             <> showT off
@@ -476,15 +528,34 @@ emitInlineWriteI64Var plan mode d tagName varName = case classifyRegRef mode d o
             <> "); zeno_write_slot(sim, (int32_t)frame->dyn_slots["
             <> showT off
             <> "].v.i, &_z_tmpw);"
+    where
+        writeI64Static isStack g = case regLocAt plan g of
+            Just (CRegLoc BankI64 idx _) ->
+                bankScalarLValue isStack BankI64 idx g <> " = " <> varName <> ";"
+            Just (CRegLoc BankU8 idx _) ->
+                bankScalarLValue isStack BankU8 idx g <> " = (uint8_t)" <> varName <> ";"
+            Just (CRegLoc BankI32 idx _) ->
+                bankScalarLValue isStack BankI32 idx g <> " = (int32_t)" <> varName <> ";"
+            Just (CRegLoc BankSlot idx _) ->
+                "zeno_slot_set_i64(&sim->g_slots["
+                    <> showT idx
+                    <> "], "
+                    <> tagName
+                    <> ", "
+                    <> varName
+                    <> ");"
+                    <> if tagName == "ZENO_TAG_HEAP_REF"
+                        then " zeno_mark_gslot_dirty(sim, " <> showT idx <> "U);"
+                        else ""
+            Just (CRegLoc BankF64 idx _) ->
+                bankScalarLValue isStack BankF64 idx g <> " = (double)" <> varName <> ";"
+            _ -> "(void)" <> varName <> ";"
 
 -- | Inline C statement storing a @double@ variable @varName@ into @d@.
 emitInlineWriteF64Var :: CStoragePlan -> CEmitMode -> MemIndex -> T.Text -> T.Text
 emitInlineWriteF64Var plan mode d varName = case classifyRegRef mode d of
-    RegGlobal g -> case regLocAt plan g of
-        Just (CRegLoc BankF64 idx _) -> "sim->g_f64[" <> showT idx <> "] = " <> varName <> ";"
-        Just (CRegLoc BankSlot idx _) ->
-            "zeno_slot_set_f64(&sim->g_slots[" <> showT idx <> "], " <> varName <> ");"
-        _ -> emitInlineWriteI64Var plan mode d "ZENO_TAG_INT" ("(int64_t)" <> varName)
+    RegGlobal g -> writeF64Static False g
+    RegStack g -> writeF64Static True g
     RegLocal off -> "zeno_slot_set_f64(&frame->dyn_slots[" <> showT off <> "], " <> varName <> ");"
     RegSigParam off ->
         "ZenoSlot _z_tmpw = zeno_mk_f64("
@@ -492,3 +563,10 @@ emitInlineWriteF64Var plan mode d varName = case classifyRegRef mode d of
             <> "); zeno_write_slot(sim, (int32_t)frame->dyn_slots["
             <> showT off
             <> "].v.i, &_z_tmpw);"
+    where
+        writeF64Static isStack g = case regLocAt plan g of
+            Just (CRegLoc BankF64 idx _) ->
+                bankScalarLValue isStack BankF64 idx g <> " = " <> varName <> ";"
+            Just (CRegLoc BankSlot idx _) ->
+                "zeno_slot_set_f64(&sim->g_slots[" <> showT idx <> "], " <> varName <> ");"
+            _ -> emitInlineWriteI64Var plan mode d "ZENO_TAG_INT" ("(int64_t)" <> varName)

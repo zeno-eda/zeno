@@ -2,8 +2,8 @@
 
 module Main where
 
-import Control.Monad (when)
-import Data.Array (assocs, elems)
+import Control.Monad (unless, when)
+import Data.Array (assocs, bounds, elems)
 import Data.Array.IO (newArray, readArray)
 import Data.Char (isDigit, toLower)
 import Data.Foldable (mapM_)
@@ -12,7 +12,7 @@ import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
 import Data.List (find, isSuffixOf, nub)
 import qualified Data.Map.Strict as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import qualified Data.Set as Set
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -26,7 +26,7 @@ import Text.Read (readMaybe)
 import Prelude hiding (mapM, mapM_)
 
 import Zeno (zenoVersion)
-import Zeno.Backend.C.Emit (runCBackend, runCBackendWithTraj)
+import Zeno.Backend.C.Emit (runCBackendWithTrajHook)
 import Zeno.Backend.C.Types (CConfig (..), defaultCConfig)
 import Zeno.Elaboration
     ( ElaboratedDesign (..)
@@ -101,7 +101,8 @@ import Zeno.Library
     , resolveLibSearchPaths
     )
 import Zeno.Lowering.Design
-    ( LoweredDesign (..)
+    ( LoweredCombDAG (..)
+    , LoweredDesign (..)
     , findSourceRegisterLowered
     , validateLoweredDesign
     )
@@ -914,7 +915,7 @@ runSim target mOut opts = do
 
                             lowered <- buildLoweredDesignIO elabDesign
                             case target of
-                                BackendC -> runCBackendCLI opts mOut lowered
+                                BackendC -> runCBackendCLI opts mOut elabStartTime lowered
                                 BackendWasmGC ->
                                     runCompiledBackendStub
                                         "WasmGC"
@@ -923,8 +924,8 @@ runSim target mOut opts = do
                                 BackendVM -> runVMBackend opts traceMap elabStartTime lowered
 
 -- | Dispatch @--backend c@ emission, binary compilation, or immediate execution.
-runCBackendCLI :: ZenoOptions -> Maybe FilePath -> LoweredDesign -> IO ()
-runCBackendCLI opts mOut lowered = case (optAC opts, optDC opts, optTF opts) of
+runCBackendCLI :: ZenoOptions -> Maybe FilePath -> UTCTime -> LoweredDesign -> IO ()
+runCBackendCLI opts mOut elabStartTime lowered = case (optAC opts, optDC opts, optTF opts) of
     (Nothing, Nothing, Nothing) -> do
         let fftSigs = maybe [] (\c -> [fftTargetSignal c]) (optFFT opts)
             measSigs = configTargetSignals (optMeas opts)
@@ -948,7 +949,41 @@ runCBackendCLI opts mOut lowered = case (optAC opts, optDC opts, optTF opts) of
                     , ccLogLevel = optLogLevel opts
                     , ccOptLevel = optCOptLevel opts
                     }
-        res <- runCBackendWithTraj cCfg mOut (optStopTime opts) lowered
+            isCEmitOnly = maybe False (isSuffixOf ".c" . map toLower) mOut
+        cStartTime <- getCurrentTime
+        let reportCCompiled = do
+                cEndTime <- getCurrentTime
+                let cSecs = diffUTCTime cEndTime cStartTime
+                    phaseLabel
+                        | isCEmitOnly = "[Phase] C Code Emission finished in "
+                        | otherwise = "[Phase] C Backend Compilation finished in "
+                    numProcs =
+                        maybe 0 (const 1) (ldInitProcess lowered)
+                            + length (ldProcesses lowered)
+                    (cLo, cHi) = bounds (lcdNodes (ldCombDAG lowered))
+                    numCombs = max 0 (cHi - cLo + 1)
+                    numSubprogs = IM.size (ldSubprogsById lowered)
+                putStrLn $
+                    phaseLabel
+                        ++ printf "%.4f" (realToFrac cSecs :: Double)
+                        ++ "s"
+                unless isCEmitOnly $
+                    putStrLn $
+                        "Compiled "
+                            ++ show numProcs
+                            ++ " processes ("
+                            ++ show numCombs
+                            ++ " comb nodes) and "
+                            ++ show numSubprogs
+                            ++ " subprograms."
+                when (isNothing mOut) $ do
+                    let totalPrepSecs = diffUTCTime cEndTime elabStartTime
+                    putStrLn $
+                        "Compilation complete ("
+                            ++ printf "%.4f" (realToFrac totalPrepSecs :: Double)
+                            ++ "s). Starting simulation..."
+                hFlush stdout
+        res <- runCBackendWithTrajHook reportCCompiled cCfg mOut (optStopTime opts) lowered
         case res of
             Left err -> putStrLn err >> exitFailure
             Right trajByReg -> do

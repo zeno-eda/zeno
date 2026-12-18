@@ -14,6 +14,7 @@
 -- never reach any observable side-effect (assertions, reports, file I/O, or waveform traces).
 module Zeno.Optimization.DeadSignalElimination
     ( eliminateDeadProcessesAndSignals
+    , eliminateDeadProcessesAndSignalsWithOpts
     , eliminateDeadProcessesAndSignalsWithStats
     , DeadCodeStats (..)
     )
@@ -25,7 +26,16 @@ import Data.List (foldl')
 import qualified Data.Set as Set
 import qualified Data.Text as T
 
-import Zeno.Elaboration.IR.Core (Instr (..), MemIndex, ProcessG (..), ProcessID, getDef, getUses)
+import Zeno.Elaboration.IR.Core
+    ( CallTarget (..)
+    , Instr (..)
+    , Intrinsic (..)
+    , MemIndex
+    , ProcessG (..)
+    , ProcessID
+    , getDef
+    , getUses
+    )
 
 -- | Statistics collected during global dead code elimination.
 data DeadCodeStats = DeadCodeStats
@@ -36,14 +46,24 @@ data DeadCodeStats = DeadCodeStats
     }
     deriving (Show, Eq)
 
--- | Eliminate dead processes and dead signals.
+-- | Eliminate dead processes and dead signals (preserving explicit processes).
 eliminateDeadProcessesAndSignals
     :: Set.Set MemIndex
     -- ^ Root observable signals (traceMap, top-level ports)
     -> [ProcessG step frame]
     -> [ProcessG step frame]
-eliminateDeadProcessesAndSignals rootSignals procs =
-    fst (eliminateDeadProcessesAndSignalsWithStats rootSignals procs)
+eliminateDeadProcessesAndSignals = eliminateDeadProcessesAndSignalsWithOpts True
+
+-- | Eliminate dead processes and dead signals with explicit control over preserving
+-- explicit user processes that have no observable side effects.
+eliminateDeadProcessesAndSignalsWithOpts
+    :: Bool
+    -- ^ 'True' preserves explicit user processes without side effects; 'False' prunes them.
+    -> Set.Set MemIndex
+    -> [ProcessG step frame]
+    -> [ProcessG step frame]
+eliminateDeadProcessesAndSignalsWithOpts preserveExplicitProcs rootSignals procs =
+    fst (eliminateDeadProcessesAndSignalsCore preserveExplicitProcs rootSignals procs)
 
 -- | Eliminate dead processes and dead signals and return statistics.
 eliminateDeadProcessesAndSignalsWithStats
@@ -51,11 +71,22 @@ eliminateDeadProcessesAndSignalsWithStats
     -- ^ Root observable signals (traceMap, top-level ports)
     -> [ProcessG step frame]
     -> ([ProcessG step frame], DeadCodeStats)
-eliminateDeadProcessesAndSignalsWithStats rootSignals procs =
+eliminateDeadProcessesAndSignalsWithStats =
+    eliminateDeadProcessesAndSignalsCore True
+
+eliminateDeadProcessesAndSignalsCore
+    :: Bool
+    -> Set.Set MemIndex
+    -> [ProcessG step frame]
+    -> ([ProcessG step frame], DeadCodeStats)
+eliminateDeadProcessesAndSignalsCore preserveExplicitProcs rootSignals procs =
     let initialCount = length procs
 
         -- Pre-analyze each process
-        procInfo = [(p, procDrivenSigs p, procReadSigs p, isIntrinsicallyLive p) | p <- procs]
+        procInfo =
+            [ (p, procDrivenSigs p, procReadSigs p, isIntrinsicallyLive preserveExplicitProcs p)
+            | p <- procs
+            ]
 
         -- Initial live processes and root live signals
         initialLiveProcs = IS.fromList [procID p | (p, _, _, isLive) <- procInfo, isLive]
@@ -104,6 +135,15 @@ procDrivenSigs proc =
             ScheduleArrayAssign _ _ t _ -> [t]
             ScheduleSliceAssign _ _ _ _ _ _ t _ -> [t]
             ScheduleArraySliceAssign _ _ _ _ _ _ _ t _ -> [t]
+            ScheduleAssignVec _ _ _ t _ -> [t]
+            ScheduleSliceAssignVec _ _ _ _ _ t _ -> [t]
+            ScheduleAssignVecArray _ _ _ _ t _ -> [t]
+            ScheduleVecElem _ _ _ _ t _ -> [t]
+            ScheduleVecArrayElem _ _ _ _ _ t _ -> [t]
+            ScheduleVecArraySlice _ _ _ _ _ _ _ t _ -> [t]
+            VecStoreElem _ _ v _ _ -> [v]
+            VecStoreSlice _ _ _ v _ _ -> [v]
+            StoreVecArrayElem _ _ _ a _ _ -> [a]
             StoreArray a _ _ _ _ -> [a]
             StoreSlice a _ _ _ _ _ _ -> [a]
             StoreRecordField r _ _ -> [r]
@@ -128,10 +168,10 @@ procReadSigs proc =
         ]
 
 -- | Determine if a process is intrinsically observable (root of liveness).
-isIntrinsicallyLive :: ProcessG step frame -> Bool
-isIntrinsicallyLive proc
+isIntrinsicallyLive :: Bool -> ProcessG step frame -> Bool
+isIntrinsicallyLive preserveExplicitProcs proc
     | procPath proc == [T.pack "initialization"] = True
-    | isExplicitUserProcess proc = True
+    | preserveExplicitProcs && isExplicitUserProcess proc = True
     | otherwise = any hasObservableSideEffect (elems (procInsts proc))
     where
         isExplicitUserProcess p =
@@ -144,15 +184,17 @@ isIntrinsicallyLive proc
 
         hasObservableSideEffect Assert{} = True
         hasObservableSideEffect Report{} = True
-        hasObservableSideEffect Halt = True
         hasObservableSideEffect Stop = True
+        hasObservableSideEffect (Call (NativeIntrinsic intrin) _ _) = case intrin of
+            IntrinTextio _ -> True
+            IntrinEnv _ -> True
+            IntrinUniform -> True
+            IntrinForeign _ -> True
+            _ -> False
         hasObservableSideEffect Call{} = True
         hasObservableSideEffect AllocGC{} = True
         hasObservableSideEffect FreeGC{} = True
         hasObservableSideEffect StoreGCElem{} = True
-        hasObservableSideEffect StoreArray{} = True
-        hasObservableSideEffect StoreSlice{} = True
-        hasObservableSideEffect StoreRecordField{} = True
         hasObservableSideEffect StoreGCField{} = True
         hasObservableSideEffect CopyMem{} = True
         hasObservableSideEffect Break{} = True

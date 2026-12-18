@@ -123,6 +123,7 @@ import Zeno.Elaboration.IR.FSMLowering
 import Zeno.Optimization.DeadSignalElimination
     ( DeadCodeStats (..)
     , eliminateDeadProcessesAndSignals
+    , eliminateDeadProcessesAndSignalsWithOpts
     , eliminateDeadProcessesAndSignalsWithStats
     )
 import Zeno.Optimization.ProcessCombining
@@ -1797,13 +1798,15 @@ threadAndRemapInsts pairs = finalInsts
 -- over elaborated processes and subprograms.
 optimizeElaboratedProcesses
     :: Bool
+    -> Bool
     -> Int
     -> Map.Map Text (SubprogramG step)
+    -> Set.Set MemIndex
     -> Set.Set MemIndex
     -> TraceMap
     -> [ProcessG step frame]
     -> (Int, [ProcessG step frame])
-optimizeElaboratedProcesses optimize initNextMem subprogMap fixedIndices traceMap procs =
+optimizeElaboratedProcesses optimize preserveExplicitProcs initNextMem subprogMap fixedIndices observableRoots traceMap procs =
     (nextMem, combinedProcessList)
     where
         isSpecialProc p =
@@ -1832,12 +1835,17 @@ optimizeElaboratedProcesses optimize initNextMem subprogMap fixedIndices traceMa
             | (insts, pid) <- optimizedProcs
             , Just p <- [IM.lookup pid procMap]
             ]
-        rootSignals = Set.union fixedIndices (Set.fromList (map tsIndex traceMap))
+        dseRootSignals = Set.union observableRoots (Set.fromList (map tsIndex traceMap))
+        postCombineFixed = Set.union fixedIndices (Set.fromList (map tsIndex traceMap))
         prunedProcessList
-            | optimize = eliminateDeadProcessesAndSignals rootSignals optProcessList
+            | optimize =
+                eliminateDeadProcessesAndSignalsWithOpts
+                    preserveExplicitProcs
+                    dseRootSignals
+                    optProcessList
             | otherwise = optProcessList
         combinedProcessList
-            | optimize = optimizePostCombine rootSignals (combineProcesses prunedProcessList)
+            | optimize = optimizePostCombine postCombineFixed (combineProcesses prunedProcessList)
             | otherwise = prunedProcessList
 
 -- | Apply post-elaboration IR optimization to an 'ElaboratedDesign'.
@@ -1846,8 +1854,10 @@ optimizeElaboratedDesign optimize fixedIndices ed =
     let (nextMem, optProcs) =
             optimizeElaboratedProcesses
                 optimize
+                True
                 (edMemSize ed)
                 (edSubprograms ed)
+                fixedIndices
                 fixedIndices
                 (edTraceMap ed)
                 (edProcesses ed)
