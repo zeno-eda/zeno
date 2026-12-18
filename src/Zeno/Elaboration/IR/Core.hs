@@ -2106,16 +2106,18 @@ concatBitVecVal v1 v2
 -- | Concatenates two array/string values.
 concatValues :: Value -> Value -> Value
 concatValues (VString s1) (VString s2) = VString (s1 <> s2)
-concatValues (VString s) b =
-    case b of
-        VEnum i -> VString (T.snoc s (toEnum i))
-        VInt i -> VString (T.snoc s (toEnum (fromIntegral i)))
-        _ -> VArray [VString s, b]
-concatValues a (VString s) =
-    case a of
-        VEnum i -> VString (T.cons (toEnum i) s)
-        VInt i -> VString (T.cons (toEnum (fromIntegral i)) s)
-        _ -> VArray [a, VString s]
+concatValues (VString s) (VArray items)
+    | Just cs <- mapM charValOf items = VString (s <> T.pack cs)
+    | otherwise = VArray (map (VEnum . fromEnum) (T.unpack s) ++ items)
+concatValues (VArray items) (VString s)
+    | Just cs <- mapM charValOf items = VString (T.pack cs <> s)
+    | otherwise = VArray (items ++ map (VEnum . fromEnum) (T.unpack s))
+concatValues (VString s) b
+    | Just c <- charValOf b = VString (T.snoc s c)
+    | otherwise = VArray [VString s, b]
+concatValues a (VString s)
+    | Just c <- charValOf a = VString (T.cons c s)
+    | otherwise = VArray [a, VString s]
 concatValues (VBitVector a) (VBitVector b) = VBitVector (BS.append a b)
 concatValues (VBitVector a) (VBit b) = VBitVector (BS.snoc a b)
 concatValues (VBit a) (VBitVector b) = VBitVector (BS.cons a b)
@@ -2164,6 +2166,12 @@ concatValues (VArray a) (VArray b) = VArray (a ++ b)
 concatValues (VArray a) b = VArray (a ++ [b])
 concatValues a (VArray b) = VArray (a : b)
 concatValues a b = VArray [a, b]
+
+-- | Extract a character when a Value represents a char enum or ASCII code.
+charValOf :: Value -> Maybe Char
+charValOf (VEnum i) = Just (toEnum i)
+charValOf (VInt i) = Just (toEnum (fromIntegral i))
+charValOf _ = Nothing
 
 -- | Computes absolute value.
 absValue :: Value -> Value
