@@ -134,6 +134,12 @@ orderNullarySyms symList = case bestNullary of
                 <|> find (isNonAccessRet . getNullaryRet) symList
                 <|> find (isJust . getNullaryRet) symList
 
+-- | Check if a symbol is an entity declaration.
+isEntitySym :: SymbolInfo -> Bool
+isEntitySym s = case symKind s of
+    SKEntity{} -> True
+    _ -> False
+
 -- | Resolve a Name in the current symbol table context.
 resolveName :: (SubtypeInd -> Analyzer VType) -> Name -> Analyzer [SymbolInfo]
 resolveName resolveSubtypeFn (NAnnotated _ inner) = resolveName resolveSubtypeFn inner
@@ -167,8 +173,13 @@ resolveName _ (NSimple ident)
             where
                 lowerIdent = T.toLower ident
         handleLookup _ xs@(_ : _ : _)
-            | all isOverloadableSymbol xs || all isEntOrComp xs = pure xs
+            | all isOverloadableSymbol xs
+                || all isEntOrComp xs
+                || (not (null nonEnts) && (length nonEnts == 1 || all isOverloadableSymbol nonEnts)) =
+                pure xs
             | otherwise = throwError $ "Ambiguous name: " ++ T.unpack ident
+            where
+                nonEnts = filter (not . isEntitySym) xs
         handleLookup _ xs = pure xs
 resolveName resolveSubtypeFn (NSignature name (Signature ps _)) =
     filter matchSig <$> resolveName resolveSubtypeFn name
@@ -313,7 +324,10 @@ resolveNameAndTypeWith resolveSubtypeFn inferExprFn resolveOverloadFn = go
     where
         resolveOrderedName n = do
             syms <- resolveName resolveSubtypeFn n
-            case orderNullarySyms syms of
+            let exprSyms = case filter (not . isEntitySym) syms of
+                    [] -> syms
+                    ys -> ys
+            case orderNullarySyms exprSyms of
                 (s : _) -> pure $ RExpr (extractIfSubprogram s) (BindSymbol s) (RName n)
                 [] -> do
                     case stripNameAnnot n of
