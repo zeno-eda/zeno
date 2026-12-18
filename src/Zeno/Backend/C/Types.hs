@@ -114,7 +114,7 @@ data CConfig = CConfig
     }
     deriving (Show, Eq)
 
--- | Default configuration targeting FST output at @-O2@.
+-- | Default configuration targeting FST output at @-O1@ (fast compile and runtime).
 defaultCConfig :: CConfig
 defaultCConfig =
     CConfig
@@ -122,7 +122,7 @@ defaultCConfig =
         , ccWaveFile = "waveform.fst"
         , ccAsciiWave = False
         , ccTrajRegs = []
-        , ccOptLevel = 2
+        , ccOptLevel = 1
         , ccCompiler = Nothing
         , ccDefaultStopFs = 1000000000000
         , ccExtraRunArgs = []

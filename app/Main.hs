@@ -140,6 +140,7 @@ data ZenoOptions = ZenoOptions
     , optLibPaths :: [LibSearchEntry]
     , optWorkLib :: T.Text
     , optAutoOrder :: Bool
+    , optCOptLevel :: Int
     }
     deriving (Show)
 
@@ -166,6 +167,7 @@ defaultOptions =
         []
         (T.pack "work")
         True
+        1
 
 -- | Parse a backend name for @--backend@.
 parseBackendName :: String -> Either String BackendTarget
@@ -205,6 +207,12 @@ parseLogLevel raw = case map toLower raw of
     "quiet" -> Right 4
     _ -> Left $ "Unknown log level '" ++ raw ++ "' (expected: note, warning, error, failure, none)"
 
+-- | Parse a C compiler optimization tier for @--c-opt@.
+parseCOptLevel :: String -> Either String Int
+parseCOptLevel raw = case readMaybe raw of
+    Just n | n >= 0 && n <= 3 -> Right n
+    _ -> Left $ "Unknown C optimization level '" ++ raw ++ "' (expected: 0, 1, 2, or 3)"
+
 parseArgs :: [String] -> ZenoOptions -> Either String ZenoOptions
 parseArgs [] opts = Right opts
 parseArgs ("--help" : _) _ = Left "help"
@@ -233,6 +241,13 @@ parseArgs ("--trace-sig" : sig : rest) opts =
 parseArgs ("--top" : top : rest) opts =
     parseArgs rest (opts{optTopLevel = Just (T.pack top)})
 parseArgs ("--no-opt" : rest) opts = parseArgs rest (opts{optOptimize = False})
+parseArgs ("--c-opt" : lvl : rest) opts = do
+    n <- parseCOptLevel lvl
+    parseArgs rest (opts{optCOptLevel = n})
+parseArgs ("--c-opt" : []) _ = Left "Error: --c-opt requires a level argument (0..3)"
+parseArgs (('-' : '-' : 'c' : '-' : 'o' : 'p' : 't' : '=' : lvl) : rest) opts = do
+    n <- parseCOptLevel lvl
+    parseArgs rest (opts{optCOptLevel = n})
 parseArgs ("--no-auto-order" : rest) opts = parseArgs rest (opts{optAutoOrder = False})
 parseArgs ("--ascii-wave" : rest) opts = parseArgs rest (opts{optAsciiWave = True})
 parseArgs ("--dasm" : arg@('-' : _) : rest) opts =
@@ -702,6 +717,8 @@ printUsage = do
     putStrLn
         "  --no-auto-order         Preserve exact CLI file/library order instead of auto-sorting dependencies"
     putStrLn "  --backend <target>      Select backend: vm (default), c, or wasmgc"
+    putStrLn
+        "  --c-opt <0|1|2|3>       C compiler optimization tier for --backend c (default: 1; 3 enables LTO)"
     putStrLn "  -o, --output <file>     Output path for compiled backend (infers c or wasmgc)"
     putStrLn "  --trace-all             Trace all signals (default)"
     putStrLn "  --trace-none            Disable signal tracing"
@@ -929,6 +946,7 @@ runCBackendCLI opts mOut lowered = case (optAC opts, optDC opts, optTF opts) of
                     , ccDefaultStopFs = fromIntegral (optStopTime opts)
                     , ccVhpiFiles = optVhpi opts
                     , ccLogLevel = optLogLevel opts
+                    , ccOptLevel = optCOptLevel opts
                     }
         res <- runCBackendWithTraj cCfg mOut (optStopTime opts) lowered
         case res of

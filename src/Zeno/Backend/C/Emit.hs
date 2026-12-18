@@ -352,7 +352,7 @@ compileCShardsWith ccPath optLevel tmpDir vhpiFiles hdrTxt rtTxt shardTxts outPa
         clampedOpt = max 0 (min 3 optLevel)
         lowerCc = map toLower ccPath
         ltoFlags
-            | clampedOpt < 2 = []
+            | clampedOpt < 3 = []
             | "clang" `isInfixOf` lowerCc = ["-flto=thin"]
             | "gcc" `isInfixOf` lowerCc = ["-flto=auto"]
             | otherwise = []
