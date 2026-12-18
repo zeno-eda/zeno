@@ -1,10 +1,11 @@
 # Zeno
 
-**Zeno** is a fast, self-contained **VHDL-2019** (IEEE 1076-2019) and **VHDL-AMS** (IEEE 1076.1-2017) discrete-event and mixed-signal simulator with zero external runtime library dependencies.
+**Zeno** is a fast, self-contained **VHDL-2019** (IEEE 1076-2019) and **VHDL-AMS** (IEEE 1076.1-2017) discrete-event and mixed-signal simulator with zero external runtime library dependencies. It scales from small analog/mixed-signal circuits to **large-scale multi-file digital SoC designs**, including full dual-core RISC-V SMP (`NEORV32`) and 64-bit OpenPOWER (`Microwatt`) systems running firmware.
 
 ## Highlights
 
 - **VHDL-2019 & VHDL-AMS in one tool:** Discrete-event digital simulation alongside continuous-time DAE simulation (`quantity`, `terminal`, simultaneous statements, `'dot`, `'integ`, `'above`, `'delayed`, `break`).
+- **Built for large-scale digital projects:** Automatic cross-file/library dependency ordering (`-L`, `--work`), SSA & clock-gated optimization, and a native C99 backend capable of simulating full multi-core CPUs and SoCs at native speed (see [NEORV32](examples/04_neorv32/) and [Microwatt](examples/05_microwatt/)).
 - **Two execution modes:**
   - **Bytecode VM (`--backend vm`, default):** Fast edit-compile-run turnaround with full mixed-signal and SPICE-class analysis support.
   - **Native C99 (`--backend c`):** Ahead-of-time C99 code generation compiled via your system C compiler (`gcc`/`clang`/`cc`) for high-throughput or standalone `-o` simulation executables, with `VHPIDIRECT` FFI (`--vhpi`).
@@ -80,7 +81,7 @@ Zeno automatically orders design units across input files by dependency unless `
 
 ### 5. Run the bundled examples
 
-See [examples/README.md](examples/README.md) for runnable mixed-signal reference designs (`01_buck_converter`, `02_pll_synthesizer`, `03_dc_motor_governor`):
+See [examples/README.md](examples/README.md) for runnable mixed-signal designs (`01_buck_converter`, `02_pll_synthesizer`, `03_dc_motor_governor`), a compact digital RTL starter (`06_lfsr_64bit`), and full-system SoC launchers (`04_neorv32` RISC-V SMP and `05_microwatt` OpenPOWER + MicroPython, fetched from upstream on first run):
 
 ```bash
 ./examples/01_buck_converter/run.sh
@@ -118,7 +119,7 @@ Run `zeno --help` or `man zeno` ([doc/zeno.1](doc/zeno.1)) for the full list, or
 - **[User Guide](doc/UserGuide.md)** — Installation, workflows, library paths, backends, and waveform viewing.
 - **[VHDL-AMS Modeling Guide](doc/VHDL-AMS-Guide.md)** — Analog and mixed-signal modeling tutorial and reference (IEEE 1076.1-2017).
 - **[Feature Support Matrix](doc/SupportMatrix.md)** — Supported VHDL-2019, VHDL-AMS, standard packages, and backend features.
-- **[Examples](examples/README.md)** — Mixed-signal VHDL-AMS reference designs.
+- **[Examples](examples/README.md)** — VHDL-AMS mixed-signal designs and upstream CPU/SoC launchers (`NEORV32`, `Microwatt`).
 - **[Ngspice Comparison Suite](spice/README.md)** — Cross-validation benchmarks against Berkeley Ngspice (`./spice/run_comparison.py`).
 - **[Changelog](CHANGELOG.md)** — Release history and known limitations.
 
