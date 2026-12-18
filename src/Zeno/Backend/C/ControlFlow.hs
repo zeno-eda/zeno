@@ -2259,24 +2259,41 @@ emitCBlocks plan pool subReg mode pidx cblks =
                     _ -> TB.fromText "    return;\n"
 
         emitWaitStmt pidxExpr retStmt sigs mTimeout resumeBB =
-            TB.fromText $
-                "    {\n"
-                    <> sigDecl
-                    <> "        zeno_set_wait(sim, "
-                    <> pidxExpr
-                    <> ", "
-                    <> sigPtr
-                    <> ", "
-                    <> showT (length sigs)
-                    <> ", "
-                    <> hasTo
-                    <> ", "
-                    <> delayTxt
-                    <> ", "
-                    <> showT resumeBB
-                    <> "U);\n        "
-                    <> retStmt
-                    <> "\n    }\n"
+            case (mode, mTimeout, any (< 0) sigs) of
+                (ModeProcess{}, Nothing, False) ->
+                    TB.fromText $
+                        "    {\n"
+                            <> sigDecl
+                            <> "        zeno_set_wait_static(sim, "
+                            <> pidxExpr
+                            <> ", "
+                            <> sigPtr
+                            <> ", "
+                            <> showT (length sigs)
+                            <> "U, "
+                            <> showT resumeBB
+                            <> "U);\n        "
+                            <> retStmt
+                            <> "\n    }\n"
+                _ ->
+                    TB.fromText $
+                        "    {\n"
+                            <> sigDecl
+                            <> "        zeno_set_wait(sim, "
+                            <> pidxExpr
+                            <> ", "
+                            <> sigPtr
+                            <> ", "
+                            <> showT (length sigs)
+                            <> ", "
+                            <> hasTo
+                            <> ", "
+                            <> delayTxt
+                            <> ", "
+                            <> showT resumeBB
+                            <> "U);\n        "
+                            <> retStmt
+                            <> "\n    }\n"
             where
                 sigDecl
                     | null sigs = ""

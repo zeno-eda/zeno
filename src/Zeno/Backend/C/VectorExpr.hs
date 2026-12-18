@@ -126,36 +126,89 @@ emitVectorInstr plan mode = \case
                             <> showT pid
                             <> ")).idx"
              in emitCombVecSliceStore kind dw sw (vecOffOf src) src bnds dstPtrExpr ""
-        _ ->
-            emitSchedVecSlice
-                kind
-                dw
-                sw
-                src
-                bnds
-                ( "zeno_schedule_slice_assign_vec_scalar(sim, (uint8_t)("
-                    <> emitReadI64 plan mode src
-                    <> "), "
-                    <> showT tgt
-                    <> ", "
-                    <> cBool (kind == VecLogic)
-                    <> ", "
-                    <> showT dw
-                    <> "U, "
-                )
-                ( "zeno_schedule_slice_assign_vec(sim, "
-                    <> showT (vecOffOf src)
-                    <> "U, "
-                    <> showT tgt
-                    <> ", "
-                    <> cBool (kind == VecLogic)
-                    <> ", "
-                    <> showT dw
-                    <> "U, "
-                    <> showT sw
-                    <> "U, "
-                )
-                delay
+        _
+            | tgt >= 0
+            , delay <= 0
+            , not (IS.member tgt (cspMultiDriverSigs plan))
+            , Just info <- IM.lookup tgt (vlRegs (cspVecLayout plan))
+            , Just noff <- IM.lookup tgt (vlNextOff (cspVecLayout plan)) ->
+                let nw = vecWordCount kind dw
+                 in if sw == 0
+                        then
+                            line $
+                                "zeno_schedule_vec_elem_direct(sim, (uint8_t)("
+                                    <> emitReadI64 plan mode src
+                                    <> "), "
+                                    <> showT (vsiWordOff info)
+                                    <> "U, "
+                                    <> showT noff
+                                    <> ", "
+                                    <> showT tgt
+                                    <> ", "
+                                    <> cBool (kind == VecLogic)
+                                    <> ", "
+                                    <> showT dw
+                                    <> "U, "
+                                    <> showT nw
+                                    <> "U, "
+                                    <> sliceDynStartExpr bnds
+                                    <> ");"
+                        else
+                            let sbi = buildSliceBounds bnds
+                             in line $
+                                    "{ "
+                                        <> sbiBinds sbi
+                                        <> "zeno_schedule_vec_slice_direct(sim, "
+                                        <> showT (vecOffOf src)
+                                        <> "U, "
+                                        <> showT (vsiWordOff info)
+                                        <> "U, "
+                                        <> showT noff
+                                        <> ", "
+                                        <> showT tgt
+                                        <> ", "
+                                        <> cBool (kind == VecLogic)
+                                        <> ", "
+                                        <> showT dw
+                                        <> "U, "
+                                        <> showT sw
+                                        <> "U, "
+                                        <> showT nw
+                                        <> "U, "
+                                        <> sbiAStart sbi
+                                        <> ", "
+                                        <> sbiStep sbi
+                                        <> "); }"
+            | otherwise ->
+                emitSchedVecSlice
+                    kind
+                    dw
+                    sw
+                    src
+                    bnds
+                    ( "zeno_schedule_slice_assign_vec_scalar(sim, (uint8_t)("
+                        <> emitReadI64 plan mode src
+                        <> "), "
+                        <> showT tgt
+                        <> ", "
+                        <> cBool (kind == VecLogic)
+                        <> ", "
+                        <> showT dw
+                        <> "U, "
+                    )
+                    ( "zeno_schedule_slice_assign_vec(sim, "
+                        <> showT (vecOffOf src)
+                        <> "U, "
+                        <> showT tgt
+                        <> ", "
+                        <> cBool (kind == VecLogic)
+                        <> ", "
+                        <> showT dw
+                        <> "U, "
+                        <> showT sw
+                        <> "U, "
+                    )
+                    delay
     ResolveVec kind width drvs tgt ->
         let isLog = kind == VecLogic
             tOff = vecOffOf tgt
@@ -527,23 +580,47 @@ emitVectorInstr plan mode = \case
                         <> ", (uint8_t)("
                         <> emitReadI64 plan mode src
                         <> "));"
-        _ ->
-            line $
-                "zeno_schedule_slice_assign_vec_scalar(sim, (uint8_t)("
-                    <> emitReadI64 plan mode src
-                    <> "), "
-                    <> showT tgt
-                    <> ", "
-                    <> cBool (kind == VecLogic)
-                    <> ", "
-                    <> showT width
-                    <> "U, "
-                    <> emitReadI64 plan mode idx
-                    <> ", INT64_C("
-                    <> showT delay
-                    <> "), "
-                    <> curPidExpr mode
-                    <> ");"
+        _
+            | tgt >= 0
+            , delay <= 0
+            , not (IS.member tgt (cspMultiDriverSigs plan))
+            , Just info <- IM.lookup tgt (vlRegs (cspVecLayout plan))
+            , Just noff <- IM.lookup tgt (vlNextOff (cspVecLayout plan)) ->
+                line $
+                    "zeno_schedule_vec_elem_direct(sim, (uint8_t)("
+                        <> emitReadI64 plan mode src
+                        <> "), "
+                        <> showT (vsiWordOff info)
+                        <> "U, "
+                        <> showT noff
+                        <> ", "
+                        <> showT tgt
+                        <> ", "
+                        <> cBool (kind == VecLogic)
+                        <> ", "
+                        <> showT width
+                        <> "U, "
+                        <> showT (vecWordCount kind width)
+                        <> "U, "
+                        <> emitReadI64 plan mode idx
+                        <> ");"
+            | otherwise ->
+                line $
+                    "zeno_schedule_slice_assign_vec_scalar(sim, (uint8_t)("
+                        <> emitReadI64 plan mode src
+                        <> "), "
+                        <> showT tgt
+                        <> ", "
+                        <> cBool (kind == VecLogic)
+                        <> ", "
+                        <> showT width
+                        <> "U, "
+                        <> emitReadI64 plan mode idx
+                        <> ", INT64_C("
+                        <> showT delay
+                        <> "), "
+                        <> curPidExpr mode
+                        <> ");"
     ScheduleVecArrayElem kind elemW arrLen src offsetIdx tgt delay -> Just $ case mode of
         ModeCombNode pid multiSigs _ ->
             let eNW = vecWordCount kind elemW
