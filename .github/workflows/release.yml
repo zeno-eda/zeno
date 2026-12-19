@@ -103,9 +103,80 @@ jobs:
           name: zeno-${{ matrix.tar_arch }}
           path: dist/release/*
 
+  build-macos:
+    name: Build macOS (arm64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Read package version
+        id: meta
+        run: |
+          VERSION=$(awk '/^version:/ {print $2; exit}' zeno.cabal)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up GHC and Cabal
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.14.1"
+          cabal-version: "latest"
+
+      - name: Cache dist-newstyle
+        uses: actions/cache@v5
+        with:
+          path: dist-newstyle
+          key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('zeno.cabal') }}
+
+      - name: Build macOS binary
+        run: |
+          mkdir -p dist/pkg
+          cabal user-config init -f
+          cabal build --offline -O1 exe:zeno
+          BIN=$(cabal -v0 list-bin exe:zeno)
+          cp "$BIN" dist/pkg/zeno
+          strip dist/pkg/zeno
+          file dist/pkg/zeno
+
+      - name: Smoke-test macOS binary (VM and C backend)
+        run: |
+          ./dist/pkg/zeno --version
+          TMP_DIR=$(mktemp -d)
+          cp examples/01_buck_converter/*.vhd "$TMP_DIR/"
+          (
+            cd "$TMP_DIR"
+            "${{ github.workspace }}/dist/pkg/zeno" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --trace-none --stop-time 1us
+            "${{ github.workspace }}/dist/pkg/zeno" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --backend c --trace-none --stop-time 1us
+          )
+          rm -rf "$TMP_DIR"
+
+      - name: Package .tar.gz
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist/release
+          STAGE="dist/pkg/zeno-${VERSION}-macos-arm64"
+          mkdir -p "$STAGE/doc"
+          cp dist/pkg/zeno "$STAGE/zeno"
+          cp LICENSE README.md CHANGELOG.md "$STAGE/"
+          cp doc/zeno.1 "$STAGE/doc/"
+          cp -a examples "$STAGE/"
+          tar -C dist/pkg -czf "dist/release/zeno-${VERSION}-macos-arm64.tar.gz" "zeno-${VERSION}-macos-arm64"
+          ls -lh dist/release/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: zeno-macos-arm64
+          path: dist/release/*
+
   release:
     name: Publish GitHub Release
-    needs: build
+    needs: [build, build-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:

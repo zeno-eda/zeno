@@ -8,7 +8,7 @@ export TOOL_NAME="not_zeno"
 
 for test_file in test/vhdl_suite/*.vhd; do
     echo "Running $test_file..."
-    test_name=$(grep -i -o -E '\bconfiguration\s+[a-zA-Z0-9_]+' "$test_file" | head -n 1 | awk '{print $2}')
+    test_name=$(grep -i -E '^[[:space:]]*configuration[[:space:]]+[a-zA-Z0-9_]+' "$test_file" | head -n 1 | awk '{print $2}')
     if [ -z "$test_name" ]; then
         test_name=$(basename "$test_file" .vhd)
     fi
