@@ -435,8 +435,8 @@ registerTypeNode name _baseIdx (TraceEnum literals) len s =
     where
         (tokB, s1) = case Map.lookup literals (rsEnumTables s) of
             Just eH ->
-                ( encodeVarB VarVcdInteger VarDirImplicit name len 0
-                    <> encodeEnumTableRefB eH
+                ( encodeEnumTableRefB eH
+                    <> encodeVarB VarVcdInteger VarDirImplicit name len 0
                 , s
                 )
             Nothing ->
@@ -445,8 +445,8 @@ registerTypeNode name _baseIdx (TraceEnum literals) len s =
                     literalVals = map indexToText [0 .. length literals - 1]
                     tokNew =
                         encodeEnumTableB "VHDL_ENUM" literalNames literalVals eH
-                            <> encodeVarB VarVcdInteger VarDirImplicit name len 0
                             <> encodeEnumTableRefB eH
+                            <> encodeVarB VarVcdInteger VarDirImplicit name len 0
                     st' =
                         s
                             { rsNextEnumHandle = eH + 1

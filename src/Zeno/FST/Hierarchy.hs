@@ -132,23 +132,37 @@ encodeVar2B vType vDir name len aliasH typeName svt sdt =
                 <> BSB.word8 stGenAttrEnd
 {-# INLINE encodeVar2B #-}
 
+-- | Escape ASCII whitespace and NUL bytes inside an FST enum table field so
+-- that space-delimited parsing in GTKWave preserves the @2 * elem_count@ token
+-- structure (for example, VHDL @character@'s literal @' '@).
+sanitizeEnumField :: T.Text -> T.Text
+sanitizeEnumField = T.concatMap escapeChar
+    where
+        escapeChar ' ' = "\\x20"
+        escapeChar '\t' = "\\t"
+        escapeChar '\n' = "\\n"
+        escapeChar '\r' = "\\r"
+        escapeChar '\0' = "\\0"
+        escapeChar c = T.singleton c
+
 -- | Encode an enumeration value mapping table token directly to a 'BSB.Builder'.
 encodeEnumTableB :: T.Text -> [T.Text] -> [T.Text] -> EnumHandle -> BSB.Builder
 encodeEnumTableB name literals values handle =
     BSB.word8 stGenAttrBegin
         <> BSB.word8 attrMisc
         <> BSB.word8 miscEnumTable
-        <> encodeUtf8BuilderCompat name
+        <> encodeUtf8BuilderCompat (sanitizeEnumField name)
         <> BSB.word8 32
         <> BSB.intDec elemCount
         <> BSB.word8 32
-        <> mconcat (intersperse (BSB.word8 32) (map encodeUtf8BuilderCompat literals))
+        <> mconcat (intersperse (BSB.word8 32) (map encodeField literals))
         <> BSB.word8 32
-        <> mconcat (intersperse (BSB.word8 32) (map encodeUtf8BuilderCompat values))
+        <> mconcat (intersperse (BSB.word8 32) (map encodeField values))
         <> BSB.word8 0
         <> putVarint64 (fromIntegral handle)
     where
         elemCount = length literals
+        encodeField = encodeUtf8BuilderCompat . sanitizeEnumField
 
 -- | Encode an enumeration table reference token directly to a 'BSB.Builder'.
 encodeEnumTableRefB :: EnumHandle -> BSB.Builder

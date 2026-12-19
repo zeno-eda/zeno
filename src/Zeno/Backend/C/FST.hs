@@ -138,6 +138,8 @@ data FstBuildState = FstBuildState
       -- ^ Next FST handle ID
     , fbsNextEnumHandle :: !EnumHandle
       -- ^ Next enum table handle ID
+    , fbsEnumTables :: !(Map.Map [TraceEnumLit] EnumHandle)
+      -- ^ Deduplicated enum table IDs
     , fbsTokens :: ![HierarchyToken]
       -- ^ Reversed hierarchy tokens
     , fbsGeoms :: ![SignalGeometry]
@@ -160,6 +162,7 @@ initFstBuildState =
     FstBuildState
         { fbsNextHandle = 1
         , fbsNextEnumHandle = 1
+        , fbsEnumTables = Map.empty
         , fbsTokens = []
         , fbsGeoms = []
         , fbsScopeCount = 0
@@ -272,26 +275,38 @@ buildCFstMeta traceMap =
                     st1 = foldl' (stepRecField ctx) st0 (zip [0 ..] fields)
                  in popScope st1
             TraceEnum literals ->
-                let eH = fbsNextEnumHandle st
-                    bitLike = all isTraceBitLiteral literals
+                let bitLike = all isTraceBitLiteral literals
                     w = if bitLike then 1 else max 1 len
                     kind
                         | literals == stdLogic9Literals = 1
                         | bitLike = 0
                         | otherwise = 2
-                    litNames = map traceEnumLitToText literals
-                    litVals = map showT [0 .. length literals - 1]
-                    tokETab = TokEnumTable "VHDL_ENUM" litNames litVals eH
                     tokVar = TokVar VarVcdInteger VarDirImplicit (fpcName ctx) w 0
-                    tokRef = TokEnumTableRef eH
+                    -- fbsTokens is reversed on emit, so place TokVar first here
+                    -- to emit [TokEnumTable?, TokEnumTableRef, TokVar].
+                    (toks, st') = case Map.lookup literals (fbsEnumTables st) of
+                        Just eH ->
+                            ([tokVar, TokEnumTableRef eH], st)
+                        Nothing ->
+                            let !eH = fbsNextEnumHandle st
+                                litNames = map traceEnumLitToText literals
+                                litVals = map showT [0 .. length literals - 1]
+                                tokETab = TokEnumTable "VHDL_ENUM" litNames litVals eH
+                                tokRef = TokEnumTableRef eH
+                                stNext =
+                                    st
+                                        { fbsNextEnumHandle = eH + 1
+                                        , fbsEnumTables = Map.insert literals eH (fbsEnumTables st)
+                                        }
+                             in ([tokVar, tokRef, tokETab], stNext)
                  in allocFstLeaf
                         ctx
                         w
                         kind
                         (GeomBitVector w)
-                        [tokRef, tokVar, tokETab]
+                        toks
                         (BS.replicate w 120)
-                        (st{fbsNextEnumHandle = eH + 1})
+                        st'
             TraceArray _ elemType _ mSoALen
                 | isTraceBitLike elemType ->
                     let w = max 1 len
