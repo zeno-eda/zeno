@@ -1725,7 +1725,10 @@ collectGlobalNonStackRegs plan subReg procs combNodes ld =
         combDagRegs =
             IS.fromList $
                 concatMap lcnTargets combNodes
-                    ++ [r | (r, deps) <- assocs (lcdSignalDepsArray (ldCombDAG ld)), not (null deps)]
+                    ++ [ r
+                       | (r, deps) <- assocs (lcdSignalDepsArray (ldCombDAG ld))
+                       , not (null deps)
+                       ]
         pureSubRegs =
             IS.unions
                 [ let fBase = maybe 0 id (cseStaticBase e)
@@ -1765,24 +1768,24 @@ amsNonStackRegs ams
     | otherwise =
         IS.unions
             [ IS.filter (>= 0) (collectInstsRegs (elems (lamsFusedInsts ams)))
-            , IS.fromList $
-                filter (>= 0) $
-                    map fst (lamsStaticConsts ams)
-                        ++ lamsUniqueQuants ams
-                        ++ IM.keys (lamsDotCanon ams)
-                        ++ IM.elems (lamsDotCanon ams)
-                        ++ lamsAlgRegs ams
-                        ++ concatMap (\(a, b) -> [a, b]) (lamsDiffPairs ams)
-                        ++ lamsEquResRegs ams
-                        ++ concatMap (\(a, b) -> [a, b]) (lamsIntegPairs ams)
-                        ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsDelayTriples ams)
-                        ++ concatMap (\s -> [slewSrc s, slewRise s, slewFall s, slewDest s]) (lamsSlewDescs ams)
-                        ++ concatMap (\r -> [rampSig r, rampTr r, rampTf r, rampDest r]) (lamsRampDescs ams)
-                        ++ concatMap (\z -> [lztfSrcReg z, lztfDestReg z]) (lamsZtfDescs ams)
-                        ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsAboveTriples ams)
-                        ++ concatMap (\l -> [sldQuantity l, sldLimit l]) (lamsLimitDescs ams)
-                        ++ [lamsDomainReg ams, lamsFreqReg ams]
-                        ++ Map.elems (lamsNodePotentials ams)
+            , IS.fromList
+                $ filter (>= 0)
+                $ map fst (lamsStaticConsts ams)
+                    ++ lamsUniqueQuants ams
+                    ++ IM.keys (lamsDotCanon ams)
+                    ++ IM.elems (lamsDotCanon ams)
+                    ++ lamsAlgRegs ams
+                    ++ concatMap (\(a, b) -> [a, b]) (lamsDiffPairs ams)
+                    ++ lamsEquResRegs ams
+                    ++ concatMap (\(a, b) -> [a, b]) (lamsIntegPairs ams)
+                    ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsDelayTriples ams)
+                    ++ concatMap (\s -> [slewSrc s, slewRise s, slewFall s, slewDest s]) (lamsSlewDescs ams)
+                    ++ concatMap (\r -> [rampSig r, rampTr r, rampTf r, rampDest r]) (lamsRampDescs ams)
+                    ++ concatMap (\z -> [lztfSrcReg z, lztfDestReg z]) (lamsZtfDescs ams)
+                    ++ concatMap (\(a, b, c) -> [a, b, c]) (lamsAboveTriples ams)
+                    ++ concatMap (\l -> [sldQuantity l, sldLimit l]) (lamsLimitDescs ams)
+                    ++ [lamsDomainReg ams, lamsFreqReg ams]
+                    ++ Map.elems (lamsNodePotentials ams)
             ]
 
 -- | Compute the subset of registers in @cblks@ safe to promote to C stack locals.
@@ -1872,7 +1875,11 @@ analyzeFnStackLocals plan globalExcluded cblks
 
         !candidates =
             IS.filter
-                (\r -> isPromotableBank r && IS.notMember r globalExcluded && IS.notMember r localRawExcluded)
+                ( \r ->
+                    isPromotableBank r
+                        && IS.notMember r globalExcluded
+                        && IS.notMember r localRawExcluded
+                )
                 allMentioned
 
         -- Backward liveness across CBlocks restricted to @candidates@.
@@ -2011,7 +2018,10 @@ emitCombFunctions optLevel plan pool subReg globalExcl multiSigs = map emitOne
                 mode = ModeCombNode (lcnProcID node) multiSigs locs
                 hdr =
                     TB.fromText
-                        ("ZENO_DESIGN_FN void comb_fn_" <> showT (lcnID node) <> "(ZenoSim *sim) {\n")
+                        ( "ZENO_DESIGN_FN void comb_fn_"
+                            <> showT (lcnID node)
+                            <> "(ZenoSim *sim) {\n"
+                        )
                         <> emitStackLocalDecls plan locs
                 fnBody = case blks of
                     [BasicBlock _ bInsts term]

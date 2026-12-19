@@ -1806,47 +1806,56 @@ optimizeElaboratedProcesses
     -> TraceMap
     -> [ProcessG step frame]
     -> (Int, [ProcessG step frame])
-optimizeElaboratedProcesses optimize preserveExplicitProcs initNextMem subprogMap fixedIndices observableRoots traceMap procs =
-    (nextMem, combinedProcessList)
-    where
-        isSpecialProc p =
-            procPath p == ["initialization"] || any isResolve (elems (procInsts p))
-            where
-                isResolve Resolve{} = True
-                isResolve _ = False
-        (specialProcs, normalProcs) = partition isSpecialProc procs
-        rawProcs = [(elems (procInsts p), procID p) | p <- normalProcs]
-        (nextMemAfterWait, inlinedNormalProcs) =
-            inlineWaitProceduresAll initNextMem subprogMap rawProcs
-        (nextMem, optimizedNormalProcs)
-            | optimize =
-                optimizeProcessesFull
-                    nextMemAfterWait
-                    subprogMap
-                    fixedIndices
-                    traceMap
-                    inlinedNormalProcs
-            | otherwise = (nextMemAfterWait, inlinedNormalProcs)
-        specialRawProcs = [(elems (procInsts p), procID p) | p <- specialProcs]
-        optimizedProcs = specialRawProcs ++ optimizedNormalProcs
-        procMap = IM.fromList [(procID p, p) | p <- procs]
-        optProcessList =
-            [ p{procInsts = listArray (0, length insts - 1) insts}
-            | (insts, pid) <- optimizedProcs
-            , Just p <- [IM.lookup pid procMap]
-            ]
-        dseRootSignals = Set.union observableRoots (Set.fromList (map tsIndex traceMap))
-        postCombineFixed = Set.union fixedIndices (Set.fromList (map tsIndex traceMap))
-        prunedProcessList
-            | optimize =
-                eliminateDeadProcessesAndSignalsWithOpts
-                    preserveExplicitProcs
-                    dseRootSignals
-                    optProcessList
-            | otherwise = optProcessList
-        combinedProcessList
-            | optimize = optimizePostCombine postCombineFixed (combineProcesses prunedProcessList)
-            | otherwise = prunedProcessList
+optimizeElaboratedProcesses
+    optimize
+    preserveExplicitProcs
+    initNextMem
+    subprogMap
+    fixedIndices
+    observableRoots
+    traceMap
+    procs =
+        (nextMem, combinedProcessList)
+        where
+            isSpecialProc p =
+                procPath p == ["initialization"] || any isResolve (elems (procInsts p))
+                where
+                    isResolve Resolve{} = True
+                    isResolve _ = False
+            (specialProcs, normalProcs) = partition isSpecialProc procs
+            rawProcs = [(elems (procInsts p), procID p) | p <- normalProcs]
+            (nextMemAfterWait, inlinedNormalProcs) =
+                inlineWaitProceduresAll initNextMem subprogMap rawProcs
+            (nextMem, optimizedNormalProcs)
+                | optimize =
+                    optimizeProcessesFull
+                        nextMemAfterWait
+                        subprogMap
+                        fixedIndices
+                        traceMap
+                        inlinedNormalProcs
+                | otherwise = (nextMemAfterWait, inlinedNormalProcs)
+            specialRawProcs = [(elems (procInsts p), procID p) | p <- specialProcs]
+            optimizedProcs = specialRawProcs ++ optimizedNormalProcs
+            procMap = IM.fromList [(procID p, p) | p <- procs]
+            optProcessList =
+                [ p{procInsts = listArray (0, length insts - 1) insts}
+                | (insts, pid) <- optimizedProcs
+                , Just p <- [IM.lookup pid procMap]
+                ]
+            dseRootSignals = Set.union observableRoots (Set.fromList (map tsIndex traceMap))
+            postCombineFixed = Set.union fixedIndices (Set.fromList (map tsIndex traceMap))
+            prunedProcessList
+                | optimize =
+                    eliminateDeadProcessesAndSignalsWithOpts
+                        preserveExplicitProcs
+                        dseRootSignals
+                        optProcessList
+                | otherwise = optProcessList
+            combinedProcessList
+                | optimize =
+                    optimizePostCombine postCombineFixed (combineProcesses prunedProcessList)
+                | otherwise = prunedProcessList
 
 -- | Apply post-elaboration IR optimization to an 'ElaboratedDesign'.
 optimizeElaboratedDesign :: Bool -> Set.Set MemIndex -> ElaboratedDesign -> ElaboratedDesign

@@ -706,7 +706,9 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
         offsetReg r k = if r < 0 then r - k else r + k
 
 emitMove :: CStoragePlan -> CEmitMode -> MemIndex -> MemIndex -> TB.Builder
-emitMove plan mode rs rd = case (staticRef (classifyRegRef mode rs), staticRef (classifyRegRef mode rd)) of
+emitMove plan mode rs rd = case ( staticRef (classifyRegRef mode rs)
+                                , staticRef (classifyRegRef mode rd)
+                                ) of
     (Just (isStkS, gs), Just (isStkD, gd)) -> case (regLocAt plan gs, regLocAt plan gd) of
         (Just (CRegLoc b1 i1 _), Just (CRegLoc b2 i2 _))
             | b1 == b2
@@ -1991,33 +1993,34 @@ emitBinOp plan mode op s1 s2 rd = case op of
         if s1 == s2
             then wI64 TyBool "0"
             else wBool $ "((" <> rI s1 <> ") != 0) != ((" <> rI s2 <> ") != 0)"
-    _ | op `elem` [OpEq, OpNeq] ->
-        let staticIdx = \case
-                RegGlobal g -> Just g
-                RegStack g -> Just g
-                _ -> Nothing
-         in case (staticIdx (classifyRegRef mode s1), staticIdx (classifyRegRef mode s2)) of
-                (Just g1, Just g2) -> case (regLocAt plan g1, regLocAt plan g2) of
-                    (Just (CRegLoc BankF64 _ _), Just (CRegLoc BankF64 _ _)) ->
-                        cmpF (if op == OpEq then "==" else "!=")
-                    (Just (CRegLoc b1 _ t1), Just (CRegLoc b2 _ t2))
-                        | b1 == b2
-                        , t1 == t2
-                        , b1 `elem` [BankI64, BankI32, BankU8] ->
-                            if t1 == TyBool
-                                then
-                                    let eqSym = if op == OpEq then "==" else "!="
-                                     in wBool $
-                                            "(("
-                                                <> rI s1
-                                                <> ") != 0) "
-                                                <> eqSym
-                                                <> " (("
-                                                <> rI s2
-                                                <> ") != 0)"
-                                else cmpI (if op == OpEq then "==" else "!=") (op == OpEq)
+    _
+        | op `elem` [OpEq, OpNeq] ->
+            let staticIdx = \case
+                    RegGlobal g -> Just g
+                    RegStack g -> Just g
+                    _ -> Nothing
+             in case (staticIdx (classifyRegRef mode s1), staticIdx (classifyRegRef mode s2)) of
+                    (Just g1, Just g2) -> case (regLocAt plan g1, regLocAt plan g2) of
+                        (Just (CRegLoc BankF64 _ _), Just (CRegLoc BankF64 _ _)) ->
+                            cmpF (if op == OpEq then "==" else "!=")
+                        (Just (CRegLoc b1 _ t1), Just (CRegLoc b2 _ t2))
+                            | b1 == b2
+                            , t1 == t2
+                            , b1 `elem` [BankI64, BankI32, BankU8] ->
+                                if t1 == TyBool
+                                    then
+                                        let eqSym = if op == OpEq then "==" else "!="
+                                         in wBool $
+                                                "(("
+                                                    <> rI s1
+                                                    <> ") != 0) "
+                                                    <> eqSym
+                                                    <> " (("
+                                                    <> rI s2
+                                                    <> ") != 0)"
+                                    else cmpI (if op == OpEq then "==" else "!=") (op == OpEq)
+                        _ -> eqSlot (op == OpNeq)
                     _ -> eqSlot (op == OpNeq)
-                _ -> eqSlot (op == OpNeq)
     _ | op `elem` [OpEqBitVec, OpEqLogicVec, OpEqString] -> eqSlot False
     _ | op `elem` [OpNeqBitVec, OpNeqLogicVec, OpNeqString] -> eqSlot True
     _ | Just kc <- dynCmpCode op -> dynCmp kc

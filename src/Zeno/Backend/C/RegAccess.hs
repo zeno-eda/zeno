@@ -395,7 +395,10 @@ emitWriteSlotCore markDirty plan mode d slotExpr = case classifyRegRef mode d of
                     bankScalarLValue isStack BankU8 idx g <> " = (uint8_t)(" <> slotExpr <> ").v.i;"
             Just (CRegLoc BankI32 idx _) ->
                 line $
-                    bankScalarLValue isStack BankI32 idx g <> " = (int32_t)(" <> slotExpr <> ").v.i;"
+                    bankScalarLValue isStack BankI32 idx g
+                        <> " = (int32_t)("
+                        <> slotExpr
+                        <> ").v.i;"
             Just (CRegLoc BankSlot idx _) ->
                 wrapTmp $
                     "zeno_slot_copy(&sim->g_slots["

@@ -967,15 +967,15 @@ runCBackendCLI opts mOut elabStartTime lowered = case (optAC opts, optDC opts, o
                     phaseLabel
                         ++ printf "%.4f" (realToFrac cSecs :: Double)
                         ++ "s"
-                unless isCEmitOnly $
-                    putStrLn $
-                        "Compiled "
-                            ++ show numProcs
-                            ++ " processes ("
-                            ++ show numCombs
-                            ++ " comb nodes) and "
-                            ++ show numSubprogs
-                            ++ " subprograms."
+                unless isCEmitOnly
+                    $ putStrLn
+                    $ "Compiled "
+                        ++ show numProcs
+                        ++ " processes ("
+                        ++ show numCombs
+                        ++ " comb nodes) and "
+                        ++ show numSubprogs
+                        ++ " subprograms."
                 when (isNothing mOut) $ do
                     let totalPrepSecs = diffUTCTime cEndTime elabStartTime
                     putStrLn $
