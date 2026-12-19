@@ -6,7 +6,7 @@ package env is
     constant tool_vendor  : string := "Zeno";
     constant tool_name    : string := "zeno";
     constant tool_edition : string := "standard";
-    constant tool_version : string := "0.1.0.0";
+    constant tool_version : string := "0.2.0.0";
 
     type time_record is record
         year: integer;

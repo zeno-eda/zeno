@@ -90,7 +90,6 @@ jobs:
           tar -C dist/pkg -czf "dist/release/zeno-${VERSION}-${TAR_ARCH}.tar.gz" "zeno-${VERSION}-${TAR_ARCH}"
 
           # .deb and .rpm via nFPM
-          sed -i "s/^version:.*/version: \"${VERSION}\"/" packaging/nfpm.yaml
           gzip -n -k -c doc/zeno.1 > dist/pkg/zeno.1.gz
           curl -fsSL "https://github.com/goreleaser/nfpm/releases/download/v2.49.2/nfpm_2.49.2_Linux_${NFPM_ARCH}.tar.gz" \
             | tar -xz -C /tmp nfpm

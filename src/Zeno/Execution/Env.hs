@@ -50,7 +50,6 @@ import Text.Printf (printf)
 -- Standard Libraries
 import Prelude hiding (mapM, mapM_)
 
--- Zeno Modules
 import Zeno.Elaboration.IR
     ( EnvOp (..)
     , Logic9 (..)
@@ -81,6 +80,8 @@ import Zeno.Execution.Types
     , simAssertFormats
     , simReadSeverity
     )
+-- Zeno Modules
+import Zeno.Version (zenoVersion)
 
 -- | Convert a LocalTime to a VRecordVal (field ordinals match std.env.time_record)
 localTimeToRecord :: LocalTime -> Value
@@ -187,7 +188,7 @@ execEnvCall envOp actuals retDest = do
                     "tool_vendor" -> Just "Zeno"
                     "tool_name" -> Just "zeno"
                     "tool_edition" -> Just "standard"
-                    "tool_version" -> Just "0.1.0.0"
+                    "tool_version" -> Just zenoVersion
                     _ -> Nothing
             envVal <- maybe (liftIO $ SE.lookupEnv varName) (return . Just) constVal
             if isLineOverload

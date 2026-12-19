@@ -21,6 +21,7 @@ import qualified Data.Text.Lazy.Builder as TB
 
 -- Zeno Modules
 import Zeno.Backend.C.Runtime (guardRtDecls)
+import Zeno.Version (zenoVersion)
 
 -- | Emit all host library and access-heap C99 runtime helpers guarded by
 -- 'guardRtDecls' so both single-TU and sharded multi-TU builds compile without
@@ -812,7 +813,7 @@ hostEnvLines =
     , "        else if (strcmp(low, \"tool_vendor\") == 0) val = \"Zeno\";"
     , "        else if (strcmp(low, \"tool_name\") == 0) val = \"zeno\";"
     , "        else if (strcmp(low, \"tool_edition\") == 0) val = \"standard\";"
-    , "        else if (strcmp(low, \"tool_version\") == 0) val = \"0.1.0.0\";"
+    , "        else if (strcmp(low, \"tool_version\") == 0) val = \"" <> T.pack zenoVersion <> "\";"
     , "        else val = getenv(name);"
     , "        free(low); free(name);"
     , "        if (flag) {"

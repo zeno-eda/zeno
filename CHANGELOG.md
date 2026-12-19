@@ -5,7 +5,42 @@ All notable changes to Zeno are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to the [Haskell Package Versioning Policy (PVP)](https://pvp.haskell.org/).
 
-## [Unreleased] — 0.1.0.0
+## [0.2.0.0] — 2026-12-19
+
+### Added
+- **CLI & Backend Controls:**
+  - Added `--c-opt <0|1|2|3>` flag to select the C compiler optimization tier for `--backend c` (default: `1`; `3` enables LTO).
+  - Added backend compilation phase timing output.
+- **Examples:**
+  - Added 64-bit LFSR example project.
+  - Added scripts to clone and run the Microwatt PowerPC 64-bit CPU and NeoRV32 RISC-V SoC examples.
+- **CI & Release Automation:**
+  - Added GitHub Actions `ci.yml` and `release.yml` workflows (building static Linux binaries and packages; migrated to Node.js 24 actions).
+
+### Changed
+- **C Backend Performance & Compile Time:**
+  - Default C backend optimization level changed to `-O1` (faster compilation with comparable simulation speed).
+  - Promoted hot intra-process registers to C stack locals instead of the shared memory pool (~30% simulation speedup on large designs).
+  - Inlined static-wait fast path and optimized direct vector element scheduling.
+  - Converted cold `static inline` runtime helpers to `ZENO_RT_FN` so they are compiled once per design instead of per shard.
+  - Hoisted and coalesced repeated `LoadEvent` / `LoadLastValue` queries within C backend processes.
+- **Documentation:**
+  - Rewrote `README.md` to be user-facing and updated documentation for the new examples.
+- **Packaging Hygiene:**
+  - Removed non-portable `-optl-Wl,-s` from `zeno.cabal` to satisfy `cabal check` / Hackage portability rules.
+
+### Fixed
+- **FST Enumeration Table Compatibility with GTKWave (VM & C backends):**
+  - Escape ASCII whitespace and NUL bytes inside FST enum table fields (fixing VHDL `character`'s literal `' '` breaking GTKWave's space-delimited token count check and triggering `nonsequential enum tables definition encountered`).
+  - Emit enum table references (`TokEnumTableRef`) immediately before `TokVar` instead of after, matching GTKWave's expectation that refs apply to the next declared variable.
+  - Deduplicate FST enum table definitions in the C backend (`fbsEnumTables`), matching the VM backend.
+- **Elaboration & Optimization:**
+  - Fixed concatenation of `VString` with `VArray` character enums failing to flatten to a `VString`.
+  - Fixed dead-signal elimination when tracing is disabled (`--trace-none`).
+- **Dependency Ordering:**
+  - Fixed compiler unit ordering issue discovered when building the Microwatt example.
+
+## [0.1.0.0]
 
 ### Added
 - **VHDL-2019 & VHDL-AMS Compiler Pipeline:**

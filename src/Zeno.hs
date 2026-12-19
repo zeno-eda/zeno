@@ -99,10 +99,7 @@ import Zeno.Semantic
     , decorateParsedDesign
     , defaultSymbolTable
     )
-
--- | Zeno compiler version string.
-zenoVersion :: String
-zenoVersion = "0.1.0.0"
+import Zeno.Version (zenoVersion)
 
 -- | Lower an 'ElaboratedDesign' into a backend-neutral 'LoweredDesign'.
 lowerDesign :: LowerConfig -> ElaboratedDesign -> LoweredDesign

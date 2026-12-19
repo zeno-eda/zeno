@@ -2,7 +2,7 @@
 %bcond tests 1
 
 Name:           zeno
-Version:        0.1.0.0
+Version:        0.2.0.0
 Release:        1%{?dist}
 Summary:        VHDL-2019 and VHDL-AMS discrete-event and continuous-time simulator
 
@@ -61,5 +61,11 @@ install -Dpm 0644 doc/zeno.1 %{buildroot}%{_mandir}/man1/zeno.1
 %{_mandir}/man1/zeno.1*
 
 %changelog
+* Sat Dec 19 2026 Tom Dixon <tomgdixon@gmail.com> - 0.2.0.0-1
+- Fix FST enum table escaping, reference ordering, and C backend deduplication
+- C backend performance improvements (stack-local registers, -O1 default, --c-opt, event hoisting)
+- Fix VHDL concatenation and compile-order sorting bugs
+- Add Microwatt, NeoRV32, and LFSR examples, CI/release workflows, and README updates
+
 * Wed Dec 16 2026 Tom Dixon <tomgdixon@gmail.com> - 0.1.0.0-1
 - Initial standalone simulator RPM package
