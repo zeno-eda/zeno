@@ -55,7 +55,7 @@ import Zeno.Backend.C.Expr
     , lookupConstComp
     , regLocAt
     )
-import Zeno.Backend.C.RegAccess (stackLocalName)
+import Zeno.Backend.C.RegAccess (emitWriteI64, emitWriteSlotMode, stackLocalName)
 import Zeno.Backend.C.Types
     ( CRegBank (..)
     , CRegLoc (..)
@@ -2105,6 +2105,12 @@ emitProcFunctions optLevel plan pool subReg globalExcl procs = map emitOne (zip 
                         <> ") */\n"
                 cblks = splitBlocksAtCoroCalls subReg (elems (lpBlocks proc))
                 locs = analyzeFnStackLocals plan globalExcl cblks
+                hasCoro = any (\case CBlock _ _ CBBCoroCall{} -> True; _ -> False) cblks
+                (hoistEv, hoistLv) =
+                    if hasCoro
+                        then (IS.empty, IS.empty)
+                        else collectHoistedSigAttrs cblks
+                hoistDecls = emitHoistedSigAttrDecls hoistEv hoistLv
                 hdr =
                     pathComment
                         <> "ZENO_DESIGN_FN void proc_fn_"
@@ -2115,9 +2121,46 @@ emitProcFunctions optLevel plan pool subReg globalExcl procs = map emitOne (zip 
                     optLevel
                     ( TB.fromText hdr
                         <> emitStackLocalDecls plan locs
-                        <> emitCBlocks plan pool subReg mode pidx cblks
+                        <> hoistDecls
+                        <> emitCBlocksWith plan pool subReg mode pidx hoistEv hoistLv cblks
                         <> "}\n\n"
                     )
+
+-- | Collect signal indices queried >= 2 times via 'LoadEvent' or 'LoadLastValue'
+-- within a single process function so each invariant query is hoisted once on entry.
+collectHoistedSigAttrs :: [CBlock] -> (IS.IntSet, IS.IntSet)
+collectHoistedSigAttrs cblks = (repeated evCounts, repeated lvCounts)
+    where
+        (evCounts, lvCounts) = foldl' stepBlk (IM.empty, IM.empty) cblks
+        stepBlk acc (CBlock _ insts _) = foldl' stepInst acc insts
+        stepInst (!evM, !lvM) = \case
+            LoadEvent s _ | s >= 0 -> (IM.insertWith (+) s (1 :: Int) evM, lvM)
+            LoadLastValue s _ | s >= 0 -> (evM, IM.insertWith (+) s (1 :: Int) lvM)
+            _ -> (evM, lvM)
+        repeated m = IM.keysSet (IM.filter (>= 2) m)
+
+emitHoistedSigAttrDecls :: IS.IntSet -> IS.IntSet -> TB.Builder
+emitHoistedSigAttrDecls evSet lvSet =
+    foldMap declEv (IS.toAscList evSet) <> foldMap declLv (IS.toAscList lvSet)
+    where
+        declEv s =
+            TB.fromText $
+                "    const int64_t _zev_"
+                    <> showT s
+                    <> " = zeno_load_event(sim, "
+                    <> showT s
+                    <> "); (void)_zev_"
+                    <> showT s
+                    <> ";\n"
+        declLv s =
+            TB.fromText $
+                "    const ZenoSlot _zlv_"
+                    <> showT s
+                    <> " = zeno_load_last_value(sim, "
+                    <> showT s
+                    <> "); (void)_zlv_"
+                    <> showT s
+                    <> ";\n"
 
 data CBlockTerm
     = CBBTerm !BBTerminator
@@ -2149,7 +2192,20 @@ splitBlocksAtCoroCalls subReg blks = concat (reverse (snd (foldl' step (maxId + 
 
 emitCBlocks
     :: CStoragePlan -> CConstPool -> CSubRegistry -> CEmitMode -> Int -> [CBlock] -> TB.Builder
-emitCBlocks plan pool subReg mode pidx cblks =
+emitCBlocks plan pool subReg mode pidx =
+    emitCBlocksWith plan pool subReg mode pidx IS.empty IS.empty
+
+emitCBlocksWith
+    :: CStoragePlan
+    -> CConstPool
+    -> CSubRegistry
+    -> CEmitMode
+    -> Int
+    -> IS.IntSet
+    -> IS.IntSet
+    -> [CBlock]
+    -> TB.Builder
+emitCBlocksWith plan pool subReg mode pidx hoistEv hoistLv cblks =
     switchDisp <> foldMap emitBlock cblks
     where
         switchDisp =
@@ -2199,8 +2255,17 @@ emitCBlocks plan pool subReg mode pidx cblks =
 
         emitBlock (CBlock bid insts term) =
             TB.fromText ("bb_" <> showT bid <> ":\n    ;\n")
-                <> foldMap (emitInstr plan pool subReg mode) insts
+                <> foldMap emitOneInst insts
                 <> emitTerm bid term
+
+        emitOneInst = \case
+            LoadEvent sig rd
+                | IS.member sig hoistEv ->
+                    emitWriteI64 plan mode rd TyBool ("_zev_" <> showT sig)
+            LoadLastValue sig rd
+                | IS.member sig hoistLv ->
+                    emitWriteSlotMode plan mode rd ("_zlv_" <> showT sig)
+            inst -> emitInstr plan pool subReg mode inst
 
         gcSafepointFor :: Int -> [Int] -> T.Text
         gcSafepointFor curBid targets = case mode of
