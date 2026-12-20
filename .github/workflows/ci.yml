@@ -16,8 +16,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-latest]
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout repository
@@ -28,6 +31,15 @@ jobs:
         with:
           ghc-version: "9.14.1"
           cabal-version: "latest"
+
+      - name: Ensure MinGW gcc is on PATH (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if ! command -v gcc >/dev/null 2>&1; then
+            GHC_LIB=$(ghc --print-libdir | tr '\\' '/')
+            MINGW_BIN="${GHC_LIB}/../mingw/bin"
+            echo "$MINGW_BIN" >> "$GITHUB_PATH"
+          fi
 
       - name: Cache dist-newstyle
         uses: actions/cache@v5
@@ -49,7 +61,7 @@ jobs:
 
       - name: Run VHDL integration suite (run_tests.sh)
         run: |
-          ZENO_CMD=$(cabal -v0 list-bin exe:zeno)
+          ZENO_CMD=$(cabal -v0 list-bin exe:zeno | tr '\\' '/')
           export ZENO_CMD
           ./run_tests.sh | tee /tmp/vhdl_suite.log
           ! grep -q '\[FAIL\]' /tmp/vhdl_suite.log

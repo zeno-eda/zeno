@@ -30,6 +30,7 @@ import System.Directory
     , removePathForcibly
     )
 import System.Exit (ExitCode (..))
+import System.Info (os)
 import System.Process (readProcessWithExitCode)
 -- Standard Libraries
 import Prelude hiding (mapM, mapM_)
@@ -119,6 +120,32 @@ import Zeno.Semantic.Analyzer (analyzeDecoratedUnits)
 import Zeno.Semantic.Decorator (decorateDesignFile)
 import Zeno.Semantic.StdLib (defaultSymbolTable)
 import qualified Zeno.Semantic.Types as ST
+
+-- | Run an ASan+UBSan compile-and-execute check; skipped on Windows where
+-- MinGW-w64 typically does not ship @libasan@\/@libubsan@.
+runSanCheck :: String -> FilePath -> [String] -> FilePath -> [String] -> String -> IO Bool
+runSanCheck label ccPath sanArgs sanPath runArgs needle
+    | os == "mingw32" = return True
+    | otherwise = do
+        (ecC, _, errC) <- readProcessWithExitCode ccPath sanArgs ""
+        case ecC of
+            ExitFailure _ -> do
+                putStrLn $ "FAIL: " ++ label ++ " compile: " ++ errC
+                return False
+            ExitSuccess -> do
+                (ecR, outR, errR) <- readProcessWithExitCode sanPath runArgs ""
+                let ok = ecR == ExitSuccess && (needle `isInfixOf` outR)
+                when (not ok)
+                    $ putStrLn
+                    $ "FAIL: "
+                        ++ label
+                        ++ " run: ec="
+                        ++ show ecR
+                        ++ " out="
+                        ++ outR
+                        ++ " err="
+                        ++ errR
+                return ok
 
 -- | Execute all C backend unit, compilation, and runtime tests.
 runCTests :: IO [Bool]
@@ -619,34 +646,14 @@ testCGcCoroutineResolution = do
                                             , sanPath
                                             , "-lm"
                                             ]
-                                    (secComp, _, sErrComp) <-
-                                        readProcessWithExitCode ccPath sanArgs ""
-                                    sanOk <- case secComp of
-                                        ExitFailure _ -> do
-                                            putStrLn $
-                                                "FAIL: Composite/Coro ASan+UBSan Compile: "
-                                                    ++ sErrComp
-                                            return False
-                                        ExitSuccess -> do
-                                            (secRun, sOut, sErrRun) <-
-                                                readProcessWithExitCode
-                                                    sanPath
-                                                    ["--stop-time", "1ms"]
-                                                    ""
-                                            let ok =
-                                                    secRun == ExitSuccess
-                                                        && ( "NOTE: COMPOSITES_PASSED"
-                                                                `isInfixOf` sOut
-                                                           )
-                                            when (not ok)
-                                                $ putStrLn
-                                                $ "FAIL: Composite/Coro ASan+UBSan Run: ec="
-                                                    ++ show secRun
-                                                    ++ " out="
-                                                    ++ sOut
-                                                    ++ " err="
-                                                    ++ sErrRun
-                                            return ok
+                                    sanOk <-
+                                        runSanCheck
+                                            "Composite/Coro ASan+UBSan"
+                                            ccPath
+                                            sanArgs
+                                            sanPath
+                                            ["--stop-time", "1ms"]
+                                            "NOTE: COMPOSITES_PASSED"
                                     shOk <- case emitCDesignSharded 3 defaultCConfig ld of
                                         Left sErr -> do
                                             putStrLn $
@@ -919,24 +926,13 @@ testCAmsSolverAndSanitizers = do
                                     , sanPath
                                     , "-lm"
                                     ]
-                            (ecC, _, errC) <- readProcessWithExitCode ccPath sanArgs ""
-                            case ecC of
-                                ExitFailure _ -> do
-                                    putStrLn $ "FAIL: AMS ASan+UBSan compile: " ++ errC
-                                    return False
-                                ExitSuccess -> do
-                                    (ecR, outR, errR) <-
-                                        readProcessWithExitCode sanPath ["--stop-time", "12ns"] ""
-                                    let ok = ecR == ExitSuccess && ("AMS_C_PASSED" `isInfixOf` outR)
-                                    when (not ok)
-                                        $ putStrLn
-                                        $ "FAIL: AMS ASan run: ec="
-                                            ++ show ecR
-                                            ++ " out="
-                                            ++ outR
-                                            ++ " err="
-                                            ++ errR
-                                    return ok
+                            runSanCheck
+                                "AMS ASan+UBSan"
+                                ccPath
+                                sanArgs
+                                sanPath
+                                ["--stop-time", "12ns"]
+                                "AMS_C_PASSED"
                     let o2Ok = case o2Res of
                             Left _ -> False
                             Right tm ->
@@ -1357,30 +1353,14 @@ testVecSplatAndMonomorph = do
                                         , sanPath
                                         , "-lm"
                                         ]
-                                (secComp, _, sErrComp) <- readProcessWithExitCode ccPath sanArgs ""
                                 sanOk <-
-                                    if secComp == ExitSuccess
-                                        then do
-                                            (secRun, sout, serrRun) <-
-                                                readProcessWithExitCode
-                                                    sanPath
-                                                    ["--stop-time", "100fs"]
-                                                    ""
-                                            let ok =
-                                                    secRun == ExitSuccess
-                                                        && ( "NOTE: SPLAT_MONO_PASS"
-                                                                `isInfixOf` sout
-                                                           )
-                                            when (not ok)
-                                                $ putStrLn
-                                                $ "FAIL: VecSplat ASan+UBSan run: "
-                                                    ++ sout
-                                                    ++ serrRun
-                                            return ok
-                                        else do
-                                            putStrLn $
-                                                "FAIL: VecSplat ASan+UBSan compile: " ++ sErrComp
-                                            return False
+                                    runSanCheck
+                                        "VecSplat ASan+UBSan"
+                                        ccPath
+                                        sanArgs
+                                        sanPath
+                                        ["--stop-time", "100fs"]
+                                        "NOTE: SPLAT_MONO_PASS"
                                 return (o2Ok && sanOk)
     let passed = roundtripOk && structureOk && vmOk && cOk
     when (not passed)
@@ -1573,32 +1553,14 @@ testRecordFieldVecUnboxing = do
                                             , sanPath
                                             , "-lm"
                                             ]
-                                    (secComp, _, sErrComp) <-
-                                        readProcessWithExitCode ccPath sanArgs ""
                                     sanOk <-
-                                        if secComp == ExitSuccess
-                                            then do
-                                                (secRun, sout, serrRun) <-
-                                                    readProcessWithExitCode
-                                                        sanPath
-                                                        ["--stop-time", "100fs"]
-                                                        ""
-                                                let ok =
-                                                        secRun == ExitSuccess
-                                                            && ( "NOTE: REC_B1_PASS"
-                                                                    `isInfixOf` sout
-                                                               )
-                                                when (not ok)
-                                                    $ putStrLn
-                                                    $ "FAIL: RecordFieldVecUnboxing ASan+UBSan run: "
-                                                        ++ sout
-                                                        ++ serrRun
-                                                return ok
-                                            else do
-                                                putStrLn $
-                                                    "FAIL: RecordFieldVecUnboxing ASan+UBSan compile: "
-                                                        ++ sErrComp
-                                                return False
+                                        runSanCheck
+                                            "RecordFieldVecUnboxing ASan+UBSan"
+                                            ccPath
+                                            sanArgs
+                                            sanPath
+                                            ["--stop-time", "100fs"]
+                                            "NOTE: REC_B1_PASS"
                                     return (o2Ok && fstOk && sanOk)
     let passed = structureOk && vmOk && cOk
     when (not passed)
@@ -1842,32 +1804,14 @@ testVecArrayUnboxing = do
                                             , sanPath
                                             , "-lm"
                                             ]
-                                    (secComp, _, sErrComp) <-
-                                        readProcessWithExitCode ccPath sanArgs ""
                                     sanOk <-
-                                        if secComp == ExitSuccess
-                                            then do
-                                                (secRun, sout, serrRun) <-
-                                                    readProcessWithExitCode
-                                                        sanPath
-                                                        ["--stop-time", "20ns"]
-                                                        ""
-                                                let ok =
-                                                        secRun == ExitSuccess
-                                                            && ( "NOTE: VEC_ARRAY_B2_PASS"
-                                                                    `isInfixOf` sout
-                                                               )
-                                                when (not ok)
-                                                    $ putStrLn
-                                                    $ "FAIL: VecArrayUnboxing ASan+UBSan run: "
-                                                        ++ sout
-                                                        ++ serrRun
-                                                return ok
-                                            else do
-                                                putStrLn $
-                                                    "FAIL: VecArrayUnboxing ASan+UBSan compile: "
-                                                        ++ sErrComp
-                                                return False
+                                        runSanCheck
+                                            "VecArrayUnboxing ASan+UBSan"
+                                            ccPath
+                                            sanArgs
+                                            sanPath
+                                            ["--stop-time", "20ns"]
+                                            "NOTE: VEC_ARRAY_B2_PASS"
                                     return (o2Ok && fstOk && sanOk)
     let passed = structureOk && vmOk && cOk
     when (not passed)
@@ -2099,34 +2043,14 @@ testCVhpiDirect = do
                                                             , sanPath
                                                             , "-lm"
                                                             ]
-                                                    (ecC, _, errC) <-
-                                                        readProcessWithExitCode ccPath sanArgs ""
-                                                    sanOk <- case ecC of
-                                                        ExitFailure _ -> do
-                                                            putStrLn $
-                                                                "FAIL: VHPIDIRECT ASan+UBSan Compile: "
-                                                                    ++ errC
-                                                            return False
-                                                        ExitSuccess -> do
-                                                            (ecR, outR, errR) <-
-                                                                readProcessWithExitCode
-                                                                    sanPath
-                                                                    ["--stop-time", "50ns"]
-                                                                    ""
-                                                            let ok =
-                                                                    ecR == ExitSuccess
-                                                                        && ( "NOTE: VHPI_DIRECT_PASS"
-                                                                                `isInfixOf` outR
-                                                                           )
-                                                            when (not ok)
-                                                                $ putStrLn
-                                                                $ "FAIL: VHPIDIRECT ASan+UBSan Run: ec="
-                                                                    ++ show ecR
-                                                                    ++ " out="
-                                                                    ++ outR
-                                                                    ++ " err="
-                                                                    ++ errR
-                                                            return ok
+                                                    sanOk <-
+                                                        runSanCheck
+                                                            "VHPIDIRECT ASan+UBSan"
+                                                            ccPath
+                                                            sanArgs
+                                                            sanPath
+                                                            ["--stop-time", "50ns"]
+                                                            "NOTE: VHPI_DIRECT_PASS"
                                                     return (o2Ok && sanOk)
                                         putStrLn $
                                             (if passed then "PASS: " else "FAIL: ")

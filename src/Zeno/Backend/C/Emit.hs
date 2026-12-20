@@ -282,6 +282,10 @@ compileCFile :: FilePath -> Int -> FilePath -> FilePath -> IO (Either String ())
 compileCFile ccPath optLevel cPath outPath =
     compileCFileWith ccPath optLevel (splitDir cPath) [] cPath outPath
 
+-- | True when running on native Windows (GHC reports @os == "mingw32"@).
+isWindows :: Bool
+isWindows = os == "mingw32"
+
 -- | Linker strip flags (omitted on macOS where @ld64@ deprecates\/rejects @-s@).
 stripFlags :: [String]
 stripFlags
@@ -379,9 +383,13 @@ compileCShardsWith ccPath optLevel tmpDir vhpiFiles hdrTxt rtTxt shardTxts outPa
                 putMVar mv res
             pure mv
 
--- | Extract the directory prefix of a POSIX file path, or @""@ when bare.
+-- | Predicate identifying POSIX or Windows directory separator characters.
+isPathSep :: Char -> Bool
+isPathSep c = c == '/' || c == '\\'
+
+-- | Extract the directory prefix of a file path, or @""@ when bare.
 splitDir :: FilePath -> FilePath
-splitDir p = case break (== '/') (reverse p) of
+splitDir p = case break isPathSep (reverse p) of
     (_, []) -> ""
     (_, _ : rest) -> reverse rest
 
@@ -391,7 +399,7 @@ extOf p = case break (== '.') (reverse baseName) of
     (_, []) -> ""
     (extRev, _) -> '.' : map toLower (reverse extRev)
     where
-        baseName = takeWhile (/= '/') (reverse p)
+        baseName = takeWhile (not . isPathSep) (reverse p)
 
 -- | Prepare external @--vhpi@ files for linking: compile @.c@ sources to objects
 -- without Zeno's strict C99\/@-Werror@ flags, and forward objects\/archives\/shared
@@ -410,8 +418,9 @@ prepareVhpiLinkInputs ccPath optLevel tmpDir = go [] . zip [0 :: Int ..]
                         let objPath = tmpDir ++ "/vhpi_" ++ show idx ++ ".o"
                             dir = splitDir path
                             incArgs = ["-I" ++ dir | not (null dir)]
+                            picFlags = ["-fPIC" | not isWindows]
                             cArgs =
-                                ["-O" ++ show clampedOpt, "-fPIC"]
+                                (("-O" ++ show clampedOpt) : picFlags)
                                     ++ incArgs
                                     ++ ["-c", path, "-o", objPath]
                         res <- runCcStep ("VHPI C compilation failed (" ++ path ++ ")") ccPath cArgs
@@ -506,7 +515,7 @@ runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
         case mCc of
             Left err -> pure (Left err)
             Right ccPath -> withTempWorkDir $ \tmpDir -> do
-                let exePath = tmpDir ++ "/design_sim"
+                let exePath = tmpDir ++ (if isWindows then "/design_sim.exe" else "/design_sim")
                     trajPath = tmpDir ++ "/traj.dat"
                     needTraj = not (null (ccTrajRegs cfg))
                     runArgs =

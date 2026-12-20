@@ -79,7 +79,9 @@ emitCRuntimeTypes =
     TB.fromText
         $ T.unlines
         $ guardRtDecls
-            [ "#define _POSIX_C_SOURCE 200809L"
+            [ "#if !defined(_WIN32)"
+            , "#  define _POSIX_C_SOURCE 200809L"
+            , "#endif"
             , "#include <ctype.h>"
             , "#include <errno.h>"
             , "#include <inttypes.h>"
@@ -91,7 +93,12 @@ emitCRuntimeTypes =
             , "#include <stdlib.h>"
             , "#include <string.h>"
             , "#include <time.h>"
-            , "#include <unistd.h>"
+            , "#if defined(_WIN32)"
+            , "#  include <io.h>"
+            , "#  include <windows.h>"
+            , "#else"
+            , "#  include <unistd.h>"
+            , "#endif"
             , ""
             , "#if defined(__clang__)"
             , "#  pragma clang diagnostic ignored \"-Wunused-function\""
