@@ -33,6 +33,7 @@ import qualified Data.IntSet as IS
 import Data.List (foldl', intercalate, isInfixOf, isSuffixOf)
 import Data.Maybe (listToMaybe)
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
 import qualified Data.Text.Lazy as TL
 import qualified Data.Text.Lazy.Builder as TB
 import qualified Data.Text.Lazy.IO as TLIO
@@ -542,8 +543,8 @@ runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
 -- | Parse ASCII @idx time val@ trajectory samples emitted by @--traj-out@.
 parseTrajFile :: [Int] -> FilePath -> IO (IM.IntMap [(Double, Double)])
 parseTrajFile regs path = do
-    txt <- readFile path
-    let revMap = foldl' step IM.empty (lines txt)
+    txt <- TIO.readFile path
+    let revMap = foldl' step IM.empty (lines (T.unpack txt))
     pure (IM.map reverse revMap)
     where
         step acc ln = case words ln of
