@@ -46,6 +46,7 @@ import System.Directory
     )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
+import System.Info (os)
 import System.IO.Error (isAlreadyExistsError)
 import System.Process (rawSystem, readProcessWithExitCode)
 import Text.Read (readMaybe)
@@ -281,6 +282,12 @@ compileCFile :: FilePath -> Int -> FilePath -> FilePath -> IO (Either String ())
 compileCFile ccPath optLevel cPath outPath =
     compileCFileWith ccPath optLevel (splitDir cPath) [] cPath outPath
 
+-- | Linker strip flags (omitted on macOS where @ld64@ deprecates\/rejects @-s@).
+stripFlags :: [String]
+stripFlags
+    | os == "darwin" = []
+    | otherwise = ["-s"]
+
 -- | Compile a C99 file along with external @--vhpi@ C\/object\/shared-library inputs.
 compileCFileWith
     :: FilePath
@@ -296,7 +303,7 @@ compileCFileWith ccPath optLevel tmpDir vhpiFiles cPath outPath = do
         Left err -> pure (Left err)
         Right vhpiArgs ->
             runCcStep "C compilation failed" ccPath $
-                commonCFlags optLevel ++ ["-s", cPath] ++ vhpiArgs ++ ["-o", outPath, "-lm"]
+                commonCFlags optLevel ++ stripFlags ++ [cPath] ++ vhpiArgs ++ ["-o", outPath, "-lm"]
 
 -- | Compile a multi-TU C99 bundle in parallel using @nproc@ workers and link.
 compileCShards
@@ -338,7 +345,7 @@ compileCShardsWith ccPath optLevel tmpDir vhpiFiles hdrTxt rtTxt shardTxts outPa
                 (err : _) -> pure (Left err)
                 [] ->
                     runCcStep "C link failed" ccPath $
-                        ["-O" ++ show clampedOpt, "-s"]
+                        (("-O" ++ show clampedOpt) : stripFlags)
                             ++ ltoFlags
                             ++ objPaths
                             ++ vhpiArgs
@@ -413,7 +420,7 @@ prepareVhpiLinkInputs ccPath optLevel tmpDir = go [] . zip [0 :: Int ..]
                             Left err -> pure (Left err)
                     ext ->
                         let dir = splitDir path
-                            rpath = ["-Wl,-rpath," ++ dir | ext == ".so", not (null dir)]
+                            rpath = ["-Wl,-rpath," ++ dir | ext `elem` [".so", ".dylib"], not (null dir)]
                          in go ((rpath ++ [path]) : acc) rest
 
 -- | Heuristic choosing parallel multi-TU sharded C compilation on larger designs.
