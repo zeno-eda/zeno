@@ -17,15 +17,18 @@
 
 ## Installation
 
-### Pre-built Linux Binaries & Packages (x86_64 & arm64)
+### Pre-built Binaries & Packages
 
-Download `.deb`, `.rpm`, or static `.tar.gz` archives from the [GitHub Releases](https://github.com/zeno-eda/zeno/releases) page:
+Download platform archives and packages from the [GitHub Releases](https://github.com/zeno-eda/zeno/releases) page:
 
-- **Debian / Ubuntu:** `sudo apt install ./zeno_<version>_<arch>.deb`
-- **Fedora / RHEL / Rocky / Alma:** `sudo dnf install ./zeno-<version>.<arch>.rpm`
-- **Static tarball:** Unpack the `.tar.gz` and place `zeno` anywhere on your `PATH`.
+- **Linux (x86_64 & arm64):**
+  - **Debian / Ubuntu:** `sudo apt install ./zeno_<version>_<arch>.deb`
+  - **Fedora / RHEL / Rocky / Alma:** `sudo dnf install ./zeno-<version>.<arch>.rpm`
+  - **Static tarball:** Unpack the `.tar.gz` and place `zeno` anywhere on your `PATH`.
+- **macOS (arm64):** Unpack `zeno-<version>-macos-arm64.tar.gz` and place `zeno` anywhere on your `PATH`.
+- **Windows (x86_64):** Extract `zeno-<version>-windows-x86_64.zip` and add the folder containing `zeno.exe` to your `PATH`.
 
-> **Note:** `--backend vm` has zero external dependencies. Install a C99 compiler (`gcc` or `clang`) if you plan to use `--backend c`.
+> **Note:** `--backend vm` has zero external dependencies. Install a C99 compiler (`gcc` or `clang` — e.g., Xcode Command Line Tools on macOS, MinGW-w64 on Windows) if you plan to use `--backend c`.
 
 ### Building from Source
 
@@ -104,7 +107,7 @@ Run `zeno --help` or `man zeno` ([doc/zeno.1](doc/zeno.1)) for the full list, or
 | `--wave <file>` | FST waveform output file (default: `waveform.fst`) |
 | `--trace-all` / `--trace-none` | Enable all signal tracing (default) or disable tracing for speed |
 | `--trace-sig <pattern>` | Trace matching signal paths (supports `*` wildcards) |
-| `--vhpi <file>` | Link C source, object, or `.so` for `VHPIDIRECT` FFI (`--backend c`) |
+| `--vhpi <file>` | Link C source, object, or shared library (`.so`/`.dylib`/`.dll`) for `VHPIDIRECT` FFI (`--backend c`) |
 | `--log-level <level>` | Minimum severity to print (`note`, `warning`, `error`, `failure`, `none`) |
 | `--ascii-wave` | Print compact ASCII waveforms to stdout |
 | `--ac`, `--dc`, `--tf` | Small-signal AC, DC sweep, and DC transfer function analyses (`vm`) |

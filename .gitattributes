@@ -1,0 +1,2 @@
+# Preserve LF line endings for byte-exact VHDL file I/O test fixtures on Windows.
+test/vhdl_suite/*.txt text eol=lf

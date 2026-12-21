@@ -225,7 +225,7 @@ testCaseInsensitiveAndExplicitMapping = withTempDir "lib-case-explicit" $ \rootD
     mCase <- findLibraryDir entries "MYCASELIB"
     mExplicit <- findLibraryDir entries "ALIAS_LIB"
     checkBool "caseInsensitiveAndExplicitMapping" $
-        fmap (map toLower) mCase == Just (map toLower caseDir)
+        fmap (normPath True) mCase == Just (normPath True caseDir)
             && mExplicit == Just explicitDir
 
 testSearchPathPriority :: IO Bool
@@ -240,7 +240,14 @@ testSearchPathPriority = withTempDir "lib-priority" $ \rootDir -> do
         findLibraryDir
             [LibSearchDir (rootDir ++ "/high"), LibSearchDir (rootDir ++ "/low")]
             "priolib"
-    checkBool "searchPathPriority" (mFound == Just highDir)
+    checkBool "searchPathPriority" (fmap (normPath False) mFound == Just (normPath False highDir))
+
+-- | Normalize path separators to @'/'@ (and optionally lowercase) for portable comparisons.
+normPath :: Bool -> FilePath -> FilePath
+normPath foldCase = map fixChar
+    where
+        fixChar '\\' = '/'
+        fixChar c = if foldCase then toLower c else c
 
 testLibraryScopeIsolation :: IO Bool
 testLibraryScopeIsolation = do

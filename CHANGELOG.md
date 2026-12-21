@@ -5,6 +5,27 @@ All notable changes to Zeno are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to the [Haskell Package Versioning Policy (PVP)](https://pvp.haskell.org/).
 
+## [0.3.0.0] — 2026-12-21
+
+### Added
+- **macOS (`arm64`) & Windows (`x86_64`) Support:**
+  - Both `--backend vm` and `--backend c` now build and pass the full test suites on Linux, macOS, and Windows.
+  - Added `macos-latest` and `windows-latest` jobs to `.github/workflows/ci.yml` and `.github/workflows/release.yml` (producing `zeno-<version>-macos-arm64.tar.gz` and `zeno-<version>-windows-x86_64.zip`).
+  - Added `.gitattributes` to preserve LF line endings for byte-exact VHDL file I/O test fixtures (`test/vhdl_suite/*.txt`) on Windows.
+
+### Changed
+- **Cross-Platform C Backend & Test Portability:**
+  - Emitted C99 runtime now supports native Windows (`<io.h>`, `<windows.h>`, `_chsize_s`/`_fileno`, `GetSystemTimeAsFileTime`, `gmtime_s`/`localtime_s`) alongside POSIX.
+  - `Zeno.Backend.C.Emit` now omits `-s` on macOS, adds `.dylib` `-Wl,-rpath` handling, accepts both `/` and `\` path separators in `splitDir`/`extOf`, omits `-fPIC` on Windows, and appends `.exe` to temporary Windows simulation binaries.
+  - Updated `run_tests.sh` to use POSIX-compliant `grep -E` syntax for macOS BSD `grep`.
+  - Updated `test/CTest.hs` to consolidate sanitizer checks into `runSanCheck` and skip ASan+UBSan on Windows MinGW-w64 (where `libasan`/`libubsan` are typically absent).
+
+### Fixed
+- Silenced Clang `-Werror,-Wunused-function` warnings on unused `static inline` helpers in single-TU C backend builds (`#pragma clang diagnostic ignored "-Wunused-function"`), fixing `--backend c` with Apple Clang.
+- Replaced lazy `readFile` with strict `TIO.readFile` in `parseTrajFile` to prevent open-handle `DeleteFile` failures during temp-directory cleanup on Windows.
+- Normalized path separators in `test/LibraryTest.hs` (`caseInsensitiveAndExplicitMapping` and `searchPathPriority`) for Windows.
+- Omitted unused `g_reg_loc` declarations/definitions in the C backend when `compactLocs` is empty (fixing `-Werror=unused-const-variable=` on 0-signal designs).
+
 ## [0.2.0.0] — 2026-12-19
 
 ### Added

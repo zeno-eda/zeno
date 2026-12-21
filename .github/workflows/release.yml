@@ -174,9 +174,91 @@ jobs:
           name: zeno-macos-arm64
           path: dist/release/*
 
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Read package version
+        id: meta
+        run: |
+          VERSION=$(awk '/^version:/ {print $2; exit}' zeno.cabal)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up GHC and Cabal
+        uses: haskell-actions/setup@v2
+        with:
+          ghc-version: "9.14.1"
+          cabal-version: "latest"
+
+      - name: Ensure MinGW gcc is on PATH
+        run: |
+          if ! command -v gcc >/dev/null 2>&1; then
+            GHC_LIB=$(ghc --print-libdir | tr '\\' '/')
+            MINGW_BIN="${GHC_LIB}/../mingw/bin"
+            echo "$MINGW_BIN" >> "$GITHUB_PATH"
+          fi
+
+      - name: Cache dist-newstyle
+        uses: actions/cache@v5
+        with:
+          path: dist-newstyle
+          key: ${{ runner.os }}-ghc-9.14.1-${{ hashFiles('zeno.cabal') }}
+
+      - name: Build Windows binary
+        run: |
+          mkdir -p dist/pkg
+          cabal user-config init -f
+          cabal build --offline -O1 exe:zeno
+          BIN=$(cabal -v0 list-bin exe:zeno)
+          cp "$BIN" dist/pkg/zeno.exe
+          strip dist/pkg/zeno.exe
+          ls -lh dist/pkg/zeno.exe
+
+      - name: Smoke-test Windows binary (VM and C backend)
+        run: |
+          ./dist/pkg/zeno.exe --version
+          TMP_DIR=$(mktemp -d)
+          cp examples/01_buck_converter/*.vhd "$TMP_DIR/"
+          (
+            cd "$TMP_DIR"
+            "${GITHUB_WORKSPACE}/dist/pkg/zeno.exe" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --trace-none --stop-time 1us
+            "${GITHUB_WORKSPACE}/dist/pkg/zeno.exe" \
+              buck_converter.vhd tb_buck_converter.vhd \
+              --top tb_buck_converter --backend c --trace-none --stop-time 1us
+          )
+          rm -rf "$TMP_DIR"
+
+      - name: Package .zip
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist/release
+          STAGE="dist/pkg/zeno-${VERSION}-windows-x86_64"
+          mkdir -p "$STAGE/doc"
+          cp dist/pkg/zeno.exe "$STAGE/zeno.exe"
+          cp LICENSE README.md CHANGELOG.md "$STAGE/"
+          cp doc/zeno.1 "$STAGE/doc/"
+          cp -a examples "$STAGE/"
+          7z a -tzip "dist/release/zeno-${VERSION}-windows-x86_64.zip" "./${STAGE}/*"
+          ls -lh dist/release/
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: zeno-windows-x86_64
+          path: dist/release/*
+
   release:
     name: Publish GitHub Release
-    needs: [build, build-macos]
+    needs: [build, build-macos, build-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     steps:
