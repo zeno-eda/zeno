@@ -5,9 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.Meas.TermPlot
 -- Description : Terminal formatting and CSV export for transient measurements.
--- Copyright   : (c) 2026 Zeno Contributors
--- License     : BSD3
--- Maintainer  : support@zeno.org
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module formats transient measurement results into aligned ASCII tables

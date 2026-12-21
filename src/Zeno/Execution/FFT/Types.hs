@@ -4,7 +4,9 @@
 -- |
 -- Module      : Zeno.Execution.FFT.Types
 -- Description : Domain types for Transient Waveform FFT & Spectral Analysis
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Domain-specific types, physical newtypes, window specifications, and

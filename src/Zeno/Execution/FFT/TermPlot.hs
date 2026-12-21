@@ -5,7 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.FFT.TermPlot
 -- Description : Metrics extraction, CSV export, and ASCII spectrum plotting
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Provides industrial spectral metrics computation (THD, SINAD, ENOB, SFDR,

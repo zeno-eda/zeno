@@ -5,7 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.FFT
 -- Description : Transient waveform FFT & harmonic distortion engine
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Pure Haskell Cooley-Tukey radix-2 FFT engine, non-uniform to uniform

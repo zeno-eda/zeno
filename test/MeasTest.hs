@@ -4,9 +4,9 @@
 -- |
 -- Module      : MeasTest
 -- Description : Unit test suite for automated transient waveform measurements.
--- Copyright   : (c) 2026 Zeno Contributors
--- License     : BSD3
--- Maintainer  : support@zeno.org
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module verifies the mathematical correctness, crossing interpolation

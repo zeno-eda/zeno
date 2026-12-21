@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.AC
 -- Description : Small-Signal AC Frequency-Domain Analysis engine
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements small-signal AC frequency analysis for IEEE 1076.1

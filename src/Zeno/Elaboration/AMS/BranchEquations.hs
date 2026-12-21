@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Elaboration.AMS.BranchEquations
 -- Description : Elaboration of VHDL-AMS branch equations (KVL, KCL, contributions)
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module lowers VHDL-AMS electrical branches, nature terminals, and
