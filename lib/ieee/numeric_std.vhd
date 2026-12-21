@@ -3,6 +3,10 @@ use ieee.std_logic_1164.all;
 package numeric_std is
     type unsigned is array (natural range <>) of std_ulogic;
     type signed is array (natural range <>) of std_ulogic;
+    subtype unresolved_unsigned is unsigned;
+    subtype unresolved_signed is signed;
+    subtype u_unsigned is unsigned;
+    subtype u_signed is signed;
     -- Arithmetic operators
     function "+" (arg : unsigned) return unsigned;
     function "+" (arg : signed) return signed;

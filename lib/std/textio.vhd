@@ -8,6 +8,7 @@ package textio is
     file output : text open write_mode is "STDOUT";
     procedure readline (file f : text; l : inout line);
     procedure writeline(file f : text; l : inout line);
+    procedure tee(file f : text; l : inout line);
     procedure read (l : inout line; value : out character; good : out boolean);
     procedure read (l : inout line; value : out character);
     procedure read (l : inout line; value : out boolean; good : out boolean);
@@ -22,6 +23,7 @@ package textio is
     procedure read (l : inout line; value : out time);
     procedure read (l : inout line; value : out string; good : out boolean);
     procedure read (l : inout line; value : out string);
+    procedure sread (l : inout line; value : out string; strlen : out natural);
     procedure read (l : inout line; value : out bit_vector; good : out boolean);
     procedure read (l : inout line; value : out bit_vector);
     procedure write(l : inout line; value : in character; justified : in side := right; field : in width := 0);
@@ -31,6 +33,8 @@ package textio is
     procedure write(l : inout line; value : in real; justified : in side := right; field : in width := 0; digits : in natural := 0);
     procedure write(l : inout line; value : in time; justified : in side := right; field : in width := 0; unit : in time := 1 ns);
     procedure write(l : inout line; value : in string; justified : in side := right; field : in width := 0);
+    procedure swrite(l : inout line; value : in string; justified : in side := right; field : in width := 0);
+    function justify(value : string; justified : side := right; field : width := 0) return string;
     procedure write(l : inout line; value : in bit_vector; justified : in side := right; field : in width := 0);
     procedure hread(l : inout line; value : out bit_vector; good : out boolean);
     procedure hread(l : inout line; value : out bit_vector);
@@ -55,6 +59,7 @@ package body textio is
     -- STUBS: Needs implementation.
     procedure readline (file f : text; l : inout line) is begin end;
     procedure writeline(file f : text; l : inout line) is begin end;
+    procedure tee(file f : text; l : inout line) is variable copy : line; begin if l /= null then copy := new string'(l.all); writeline(output, copy); end if; writeline(f, l); end;
     procedure read (l : inout line; value : out character; good : out boolean) is begin end;
     procedure read (l : inout line; value : out character) is begin end;
     procedure read (l : inout line; value : out boolean; good : out boolean) is begin end;
@@ -69,6 +74,7 @@ package body textio is
     procedure read (l : inout line; value : out time) is begin end;
     procedure read (l : inout line; value : out string; good : out boolean) is begin end;
     procedure read (l : inout line; value : out string) is begin end;
+    procedure sread (l : inout line; value : out string; strlen : out natural) is variable idx : integer; variable n : natural := 0; variable rest : line; begin strlen := 0; if l = null then return; end if; idx := l.all'left; while idx <= l.all'right loop exit when l.all(idx) /= ' ' and l.all(idx) /= ht and l.all(idx) /= cr and l.all(idx) /= lf; idx := idx + 1; end loop; while idx <= l.all'right and n < value'length loop exit when l.all(idx) = ' ' or l.all(idx) = ht or l.all(idx) = cr or l.all(idx) = lf; value(value'left + n) := l.all(idx); n := n + 1; idx := idx + 1; end loop; strlen := n; if idx <= l.all'right then rest := new string'(l.all(idx to l.all'right)); deallocate(l); l := rest; else deallocate(l); end if; end;
     procedure read (l : inout line; value : out bit_vector; good : out boolean) is begin end;
     procedure read (l : inout line; value : out bit_vector) is begin end;
     procedure write(l : inout line; value : in character; justified : in side := right; field : in width := 0) is begin end;
@@ -78,6 +84,8 @@ package body textio is
     procedure write(l : inout line; value : in real; justified : in side := right; field : in width := 0; digits : in natural := 0) is begin end;
     procedure write(l : inout line; value : in time; justified : in side := right; field : in width := 0; unit : in time := 1 ns) is begin end;
     procedure write(l : inout line; value : in string; justified : in side := right; field : in width := 0) is begin end;
+    procedure swrite(l : inout line; value : in string; justified : in side := right; field : in width := 0) is begin end;
+    function justify(value : string; justified : side := right; field : width := 0) return string is variable res : string(1 to field) := (others => ' '); begin if field <= value'length then return value; elsif justified = left then res(1 to value'length) := value; return res; else res(field - value'length + 1 to field) := value; return res; end if; end;
     procedure write(l : inout line; value : in bit_vector; justified : in side := right; field : in width := 0) is begin end;
     procedure hread(l : inout line; value : out bit_vector; good : out boolean) is begin good := true; end;
     procedure hread(l : inout line; value : out bit_vector) is begin end;

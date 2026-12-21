@@ -1,6 +1,7 @@
 package math_real is
     -- Constants
     constant MATH_PI : real := 3.14159265358979323846;
+    constant MATH_2_PI : real := 6.28318530717958647692;
     constant MATH_E  : real := 2.71828182845904523536;
     constant MATH_LOG_10 : real := 2.30258509299404568402;
     constant MATH_LOG_2  : real := 0.69314718055994530942;
@@ -27,6 +28,7 @@ package math_real is
     function acosh(x : real) return real;
     function atanh(x : real) return real;
     -- Exponential and Logarithmic Functions
+    function "**"(x, y : real) return real;
     function exp(x : real) return real;
     function log(x : real) return real;
     function log10(x : real) return real;
@@ -58,6 +60,7 @@ package body math_real is
     function asinh(x : real) return real is begin return 0.0; end;
     function acosh(x : real) return real is begin return 0.0; end;
     function atanh(x : real) return real is begin return 0.0; end;
+    function "**"(x, y : real) return real is begin return 0.0; end;
     function exp(x : real) return real is begin return 0.0; end;
     function log(x : real) return real is begin return 0.0; end;
     function log10(x : real) return real is begin return 0.0; end;
