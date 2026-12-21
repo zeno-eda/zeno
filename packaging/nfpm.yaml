@@ -6,8 +6,8 @@
 #   cp "$(cabal list-bin exe:zeno)" dist/pkg/zeno
 #   strip dist/pkg/zeno
 #   gzip -n -k -c doc/zeno.1 > dist/pkg/zeno.1.gz
-#   VERSION=0.2.0.0 ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p deb -t dist/pkg/
-#   VERSION=0.2.0.0 ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p rpm -t dist/pkg/
+#   VERSION=0.3.0.0 ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p deb -t dist/pkg/
+#   VERSION=0.3.0.0 ARCH=x86_64 nfpm pkg -f packaging/nfpm.yaml -p rpm -t dist/pkg/
 #
 # Supported ARCH values: amd64 / x86_64, arm64 / aarch64 (nFPM maps between .deb/.rpm).
 

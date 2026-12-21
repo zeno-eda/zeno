@@ -314,20 +314,22 @@ emitRegLocTable plan =
                     then ["    {0U, 0U, 0U, 0U, 0U, 0U}"]
                     else zipWith fmtVecArr [0 ..] vecArrs
                )
-            ++ [ "};"
-               , "ZENO_DATA_DEF const ZenoRegLoc g_reg_loc[" <> showT compactLen <> "] = {"
-               ]
-            ++ ( if null compactLocs
-                    then ["    {ZENO_BANK_SLOT,0,0U,0U}"]
-                    else chunkRows 6 (zipWith fmt [0 ..] compactLocs)
-               )
             ++ ["};"]
+            ++ ( if null compactLocs
+                    then []
+                    else
+                        ("ZENO_DATA_DEF const ZenoRegLoc g_reg_loc[" <> showT compactN <> "] = {")
+                            : chunkRows 6 (zipWith fmt [0 ..] compactLocs)
+                            ++ ["};"]
+               )
             ++ emitVecOffDef "g_vec_next_off" nextLen (vlNextOff vl)
             ++ emitVecOffDef "g_vec_last_off" lastLen (vlLastOff vl)
             ++ emitVecOffDef "g_vec_comb_old_off" combOldLen (vlCombOldOff vl)
             ++ [ "#else"
                , "ZENO_DATA_DECL const ZenoVecArrayMeta g_vec_arrays[" <> showT (max 1 (length vecArrs)) <> "];"
-               , "ZENO_DATA_DECL const ZenoRegLoc g_reg_loc[" <> showT compactLen <> "];"
+               ]
+            ++ [ "ZENO_DATA_DECL const ZenoRegLoc g_reg_loc[" <> showT compactN <> "];"
+               | not (null compactLocs)
                ]
             ++ emitVecOffDecl "g_vec_next_off" nextLen
             ++ emitVecOffDecl "g_vec_last_off" lastLen
@@ -349,7 +351,6 @@ emitRegLocTable plan =
         runs = selectLargeBankSlotRuns 512 8 rawLocs
         compactLocs = dropRegRuns rawLocs runs
         compactN = length compactLocs
-        compactLen = max 1 compactN
 
         vecOffLen m = case IM.lookupMax m of
             Just (k, _) | k >= 0 -> k + 1

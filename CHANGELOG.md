@@ -5,7 +5,7 @@ All notable changes to Zeno are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to the [Haskell Package Versioning Policy (PVP)](https://pvp.haskell.org/).
 
-## [Unreleased]
+## [0.3.0.0] — 2026-12-21
 
 ### Added
 - **macOS (`arm64`) & Windows (`x86_64`) Support:**
@@ -24,6 +24,7 @@ and this project adheres to the [Haskell Package Versioning Policy (PVP)](https:
 - Silenced Clang `-Werror,-Wunused-function` warnings on unused `static inline` helpers in single-TU C backend builds (`#pragma clang diagnostic ignored "-Wunused-function"`), fixing `--backend c` with Apple Clang.
 - Replaced lazy `readFile` with strict `TIO.readFile` in `parseTrajFile` to prevent open-handle `DeleteFile` failures during temp-directory cleanup on Windows.
 - Normalized path separators in `test/LibraryTest.hs` (`caseInsensitiveAndExplicitMapping` and `searchPathPriority`) for Windows.
+- Omitted unused `g_reg_loc` declarations/definitions in the C backend when `compactLocs` is empty (fixing `-Werror=unused-const-variable=` on 0-signal designs).
 
 ## [0.2.0.0] — 2026-12-19
 
