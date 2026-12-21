@@ -5,6 +5,17 @@ All notable changes to Zeno are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to the [Haskell Package Versioning Policy (PVP)](https://pvp.haskell.org/).
 
+## [Unreleased]
+
+### Added
+- **CLI Generic Overrides (`-g` / `--generic`):**
+  - Added repeatable `-g NAME=VALUE`, `-gNAME=VALUE`, `-g=NAME=VALUE`, `--generic NAME=VALUE`, and `--generic=NAME=VALUE` flags to override top-level entity (or configuration target entity) generics on both `--backend vm` and `--backend c`.
+  - Supports case-insensitive matching, last-override-wins deduplication, unknown-generic elaboration errors, full VHDL expression parsing via `parseExprText`, and unquoted values for `string` generics (e.g., VUnit `runner_cfg`).
+- **`std.env.stop(status)` / `finish(status)` Exit-Code Propagation:**
+  - Both `--backend vm` and `--backend c` now exit with the non-zero integer status supplied to `std.env.stop(status)` or `std.env.finish(status)`. Calling `stop(0)` / `finish(0)` preserves non-zero failure status if an assertion error/failure occurred.
+- **Unit Tests:**
+  - Added `test/CLITest.hs` covering generic argument parsing, typed/dedup/unquoted-string generic overrides, unknown-generic errors, and VM/C exit-code propagation.
+
 ## [0.3.0.0] — 2026-12-21
 
 ### Added

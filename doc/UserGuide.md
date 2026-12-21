@@ -49,6 +49,7 @@ zeno <file1.vhd> <file2.vhd> ... [options]
 | `--backend <target>` | Select execution/codegen target: `vm` (default), `c` (compiled C99 native executable), or `wasmgc` (currently a `LoweredDesign` validation stub). |
 | `-o, --output <file>` | Output path for compiled backend artifacts (infers `wasmgc` for `.wasm` files and `c` otherwise; cannot be combined with `--backend vm`). |
 | `--top <entity>` | Specify the top-level entity or configuration to simulate. If omitted, Zeno performs lexical, syntax, and semantic checks without executing. |
+| `-g, --generic <NAME=VALUE>` | Override a top-level entity generic (repeatable; also accepts `-gNAME=VALUE`, `-g=NAME=VALUE`, and `--generic=NAME=VALUE`). Matches case-insensitively with last-value-wins semantics. Values are parsed as VHDL expressions; unquoted values are accepted for `string` generics. |
 | `--stop-time <time>` | Specify the simulation stop time using standard VHDL units (e.g. `100ns`, `50us`, `1ms`). Default: `1ms`. |
 | `--wave <file>` | Custom output path for waveform dump (e.g. `--wave out.fst`). Default: `waveform.fst`. |
 | `--trace-all` | Trace all signals and quantities (default). |
@@ -94,7 +95,7 @@ zeno <file1.vhd> <file2.vhd> ... [options]
 | `--tf-out <file.csv>` | Output path for `.tf` results CSV (`output_qty,input_src,transfer_gain,gain_unit,input_resistance_ohms,output_resistance_ohms,status`). |
 
 ### Execution Backends & C99 Standalone Binaries
-* **VM Backend (`--backend vm`, default):** Executes `LoweredDesign` directly in Haskell, supporting digital simulation, transient AMS, `--ac`, `--dc`, `--tf`, `--fft`, `--meas-*`, and `--log-level`.
+* **VM Backend (`--backend vm`, default):** Executes `LoweredDesign` directly in Haskell, supporting digital simulation, transient AMS, `--ac`, `--dc`, `--tf`, `--fft`, `--meas-*`, and `--log-level`. Both backends propagate non-zero exit codes from `std.env.stop(status)` / `std.env.finish(status)` (while keeping assertion failures non-zero if `status` is `0`).
 * **C99 Backend (`--backend c`):** Lowers the design to C99 and compiles it via `$CC` (`gcc`/`clang`/`cc`). With `-o <out>`, emits a standalone executable; without `-o`, compiles to a temporary binary and runs it immediately. Supports digital simulation, transient AMS, `--fft`, `--meas-*`, `--wave`, `--log-level`, and `VHPIDIRECT` FFI (`--vhpi`). Compiled binaries also accept `--stop-time <time>`, `--traj-out <file>`, and `--log-level <level>`.
 * **WasmGC Target (`--backend wasmgc`):** Currently parses CLI routing and validates `LoweredDesign` lowering via `runCompiledBackendStub`.
 

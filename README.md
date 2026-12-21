@@ -99,6 +99,7 @@ Run `zeno --help` or `man zeno` ([doc/zeno.1](doc/zeno.1)) for the full list, or
 | Option | Purpose |
 |---|---|
 | `--top <entity>` | Top-level entity or configuration to simulate (omit for check-only mode) |
+| `-g, --generic <K=V>` | Override a top-level entity generic (repeatable, e.g. `-gWIDTH=8`) |
 | `--stop-time <time>` | Stop time (`50ns`, `10us`, `1ms`, etc.; default: `1ms`) |
 | `--backend <vm\|c>` | Execution backend (`vm` default, or compiled `c`) |
 | `-o, --output <file>` | Emit compiled executable or `.c` source (`--backend c`) |

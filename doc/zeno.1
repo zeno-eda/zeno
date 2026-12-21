@@ -59,6 +59,21 @@ and exit with status 0.
 Specify the top-level entity or configuration to elaborate and simulate.
 If omitted, only syntax and semantic checking is performed.
 .TP
+.BR \-g\  \fINAME=VALUE\fP ", " \-\-generic\  \fINAME=VALUE\fP
+Override a top-level entity generic (repeatable; also accepts attached forms
+.RI ( \-gNAME=VALUE ,
+.RI \-g=NAME=VALUE ,
+.IR \-\-generic=NAME=VALUE )).
+Names are matched case-insensitively; if a generic is given more than once, the
+last value wins.
+Values are parsed as VHDL expressions (integers, reals, booleans, physical time
+literals, enums, bit/logic vectors, quoted strings, etc.).
+For formal generics of type
+.BR string ,
+unquoted values are accepted directly (useful for shell-stripped arguments such
+as
+.IR \-grunner_cfg=output_path=/tmp/out ).
+.TP
 .BI \-\-stop\-time\  time
 Set simulation stop time.
 Accepts an integer (in femtoseconds) or a value with units
@@ -315,9 +330,27 @@ Exits with
 on
 .BR \-\-help ,
 .BR \-V / \-\-version ,
-a clean check-only run, or a passing simulation; exits non-zero on CLI usage
-errors, lexical/parse/semantic errors, missing files, backend failures, or
-VHDL assertion failures.
+a clean check-only run, or a passing simulation.
+When a simulation calls
+.BR std.env.stop ( \fIstatus\fP )
+or
+.BR std.env.finish ( \fIstatus\fP )
+with a non-zero integer status, both
+.B \-\-backend vm
+and
+.B \-\-backend c
+exit with that status code; if
+.I status
+is
+.B 0
+but an assertion of severity
+.B error
+or
+.B failure
+occurred, Zeno still exits non-zero.
+Exits non-zero on CLI usage errors, lexical/parse/semantic errors, unknown
+top-level generics, missing files, backend failures, or VHDL assertion
+failures.
 .SH EXAMPLES
 .PP
 Syntax and semantic check only:
@@ -338,6 +371,13 @@ Compile a standalone C99 simulator binary with VHPIDIRECT FFI:
 .RS
 .nf
 zeno rtl.vhd tb.vhd \-\-top tb \-\-backend c \-\-vhpi ffi.c \-o sim_tb
+.fi
+.RE
+.PP
+Override top-level generics from the command line:
+.RS
+.nf
+zeno rtl.vhd tb.vhd \-\-top tb \-gWIDTH=16 \-gCFG=mode=fast
 .fi
 .RE
 .PP
