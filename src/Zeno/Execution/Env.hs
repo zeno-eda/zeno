@@ -75,6 +75,7 @@ import Zeno.Execution.Types
     , procSubprog
     , readGCHeap
     , readSimAssertCounts
+    , setSimExitCode
     , setSimStop
     , simAssertEnabled
     , simAssertFormats
@@ -145,13 +146,14 @@ execEnvCall envOp actuals retDest = do
                 a0 : _ -> do
                     val <- readReg a0
                     return $ case val of VInt i -> Just i; _ -> Nothing
+            s <- getSimState
             case mStatus of
-                Just code ->
+                Just code -> do
+                    liftIO $ setSimExitCode s (fromIntegral code)
                     liftIO
                         $ putStrLn
                         $ "Simulation stopped by std.env.stop with status " ++ show code
                 Nothing -> liftIO $ putStrLn "Simulation stopped by std.env.stop"
-            s <- getSimState
             liftIO $ setSimStop s
         EnvFinish -> do
             mStatus <- case actuals of
@@ -159,13 +161,14 @@ execEnvCall envOp actuals retDest = do
                 a0 : _ -> do
                     val <- readReg a0
                     return $ case val of VInt i -> Just i; _ -> Nothing
+            s <- getSimState
             case mStatus of
-                Just code ->
+                Just code -> do
+                    liftIO $ setSimExitCode s (fromIntegral code)
                     liftIO
                         $ putStrLn
                         $ "Simulation finished by std.env.finish with status " ++ show code
                 Nothing -> liftIO $ putStrLn "Simulation finished by std.env.finish"
-            s <- getSimState
             liftIO $ setSimStop s
         EnvResolutionLimit -> writeReg retDest (VTime 1)
         EnvTimeToEpoch -> do

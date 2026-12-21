@@ -799,6 +799,8 @@ hostEnvLines =
     , "    if (op == 0 || op == 1) {"
     , "        const char *what = (op == 0) ? \"stopped\" : \"finished\";"
     , "        if (n_acts >= 1 && acts[0].tag == ZENO_TAG_INT) {"
+    , "            sim->has_exit_code = true;"
+    , "            sim->exit_code = (int)acts[0].v.i;"
     , "            printf(\"Simulation %s by std.env.%s with status %\" PRId64 \"\\n\", what, (op == 0) ? \"stop\" : \"finish\", acts[0].v.i);"
     , "        } else {"
     , "            printf(\"Simulation %s by std.env.%s\\n\", what, (op == 0) ? \"stop\" : \"finish\");"

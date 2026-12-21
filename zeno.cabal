@@ -195,6 +195,7 @@ test-suite zeno-test
                      , MeasTest
                      , TFTest
                      , LibraryTest
+                     , CLITest
   build-depends:       base >=4.7 && <5
                      , text >=1.2 && <3
                      , containers >=0.6 && <0.9

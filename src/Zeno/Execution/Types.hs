@@ -115,6 +115,8 @@ module Zeno.Execution.Types
     , SimState (..)
     , readSimStop
     , setSimStop
+    , readSimExitCode
+    , setSimExitCode
     , readSimAssertFailed
     , setSimAssertFailed
     , readSimAssertCounts
@@ -1482,6 +1484,8 @@ data SimState = SimState
       -- ^ Global subprogram definitions indexed by text name (compatibility fallback).
     , simStop :: !(IORef Bool)
       -- ^ Whether the simulation was explicitly stopped.
+    , simExitCode :: !(IORef (Maybe Int))
+      -- ^ Explicit exit status supplied to @std.env.stop@\/@finish@.
     , simFileInfos :: !FileInfoMap
       -- ^ Association of files to their information.
     , simFileHandles :: !FileHandleMap
@@ -1547,6 +1551,7 @@ dummySimState =
         , simSubprogs = IM.empty
         , simSubprogByName = Map.empty
         , simStop = unsafePerformIO (newIORef False)
+        , simExitCode = unsafePerformIO (newIORef Nothing)
         , simFileInfos = IM.empty
         , simFileHandles = FileHandleMap Map.empty
         , simNextFileHandle = 0
@@ -1566,6 +1571,16 @@ readSimStop = readIORef . simStop
 {-# INLINE setSimStop #-}
 setSimStop :: SimState -> IO ()
 setSimStop s = writeIORef (simStop s) True
+
+-- | Read any explicit exit code set by @std.env.stop(status)@\/@finish(status)@.
+{-# INLINE readSimExitCode #-}
+readSimExitCode :: SimState -> IO (Maybe Int)
+readSimExitCode = readIORef . simExitCode
+
+-- | Record an explicit exit code from @std.env.stop(status)@\/@finish(status)@.
+{-# INLINE setSimExitCode #-}
+setSimExitCode :: SimState -> Int -> IO ()
+setSimExitCode s code = writeIORef (simExitCode s) (Just code)
 
 -- | Read whether any assertion with severity >= error has failed.
 {-# INLINE readSimAssertFailed #-}

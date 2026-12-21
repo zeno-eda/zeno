@@ -4,6 +4,7 @@ module Main where
 
 import System.Exit (exitFailure, exitSuccess)
 
+import qualified CLITest
 import qualified CTest
 import qualified ClockGatingTest
 import qualified ElabTest
@@ -28,6 +29,7 @@ main = do
     measResults <- MeasTest.runMeasTests
     tfResults <- TFTest.runTFTests
     libResults <- LibraryTest.runLibraryTests
+    cliResults <- CLITest.runCLITests
 
     let allResults =
             vmResults
@@ -41,6 +43,7 @@ main = do
                 ++ measResults
                 ++ tfResults
                 ++ libResults
+                ++ cliResults
     if all id allResults
         then exitSuccess
         else exitFailure

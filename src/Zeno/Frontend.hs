@@ -20,10 +20,12 @@ module Zeno.Frontend
     , parseSourceFiles
     , assembleParsedDesign
     , parseVHDLText
+    , parseExprText
 
       -- * Re-exported AST & Error Types
     , DesignFile (..)
     , DesignUnit (..)
+    , Expr
     , Ident
     , Located (..)
     , SrcLoc (..)
@@ -41,6 +43,7 @@ import Prelude hiding (mapM, mapM_)
 import Zeno.Frontend.AST
     ( DesignFile (..)
     , DesignUnit (..)
+    , Expr
     , Ident
     , Located (..)
     , SrcLoc (..)
@@ -48,7 +51,7 @@ import Zeno.Frontend.AST
     )
 import Zeno.Frontend.Combinators (ParseError (..))
 import Zeno.Frontend.Lexer (LexError (..), tokenize)
-import Zeno.Frontend.Parser (parseDesignFile)
+import Zeno.Frontend.Parser (parseDesignFile, parseExprEOF)
 
 -- | A single parsed VHDL source file paired with its source text and parsed units.
 data ParsedUnit = ParsedUnit
@@ -79,6 +82,12 @@ parseSourceFile file content = do
     DesignFile units <-
         either (Left . FrontendParseError file content) Right (parseDesignFile tokens)
     Right (ParsedUnit file content units)
+
+-- | Lex and parse a standalone VHDL expression (e.g., for CLI @-g@ overrides).
+parseExprText :: T.Text -> Either FrontendError Expr
+parseExprText content = do
+    tokens <- either (Left . FrontendLexError "<generic>" content) Right (tokenize content)
+    either (Left . FrontendParseError "<generic>" content) Right (parseExprEOF tokens)
 
 -- | Assemble individually parsed source files into a combined 'ParsedDesign'.
 assembleParsedDesign :: [ParsedUnit] -> ParsedDesign

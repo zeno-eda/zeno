@@ -16,6 +16,7 @@
 -- disambiguation.
 module Zeno.Frontend.Parser
     ( parseDesignFile
+    , parseExprEOF
     )
 where
 
@@ -875,6 +876,12 @@ parseStringLiteral = Parser go
             Left $ ParseError sp ["stringLiteral"] (T.pack $ show tok)
         go [] =
             Left $ ParseError (SrcSpan (SrcLoc 0 0) (SrcLoc 0 0)) ["stringLiteral"] "EOF"
+
+-- | Parse a single VHDL expression consuming the entire token stream.
+parseExprEOF :: [LocatedToken] -> Either ParseError Expr
+parseExprEOF tokens = case runParser (parseExpr <* eof) tokens of
+    Left err -> Left err
+    Right (expr, _) -> Right expr
 
 -- | Parses an expression.
 parseExpr :: Parser Expr

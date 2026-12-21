@@ -19,19 +19,20 @@ import qualified Data.Text.IO as TIO
 import Data.Time.Clock (UTCTime, diffUTCTime, getCurrentTime)
 import Data.Traversable (forM)
 import System.Environment (getArgs)
-import System.Exit (exitFailure, exitSuccess)
+import System.Exit (ExitCode (..), exitFailure, exitSuccess, exitWith)
 import System.IO (BufferMode (..), hFlush, hSetBuffering, stdout)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 import Prelude hiding (mapM, mapM_)
 
 import Zeno (zenoVersion)
-import Zeno.Backend.C.Emit (runCBackendWithTrajHook)
+import Zeno.Backend.C.Emit (CBackendResult (..), runCBackendWithResult)
 import Zeno.Backend.C.Types (CConfig (..), defaultCConfig)
 import Zeno.Elaboration
     ( ElaboratedDesign (..)
     , TraceConfig (..)
-    , elaborate
+    , elaborateWithGenerics
+    , parseGenericOverrideArg
     )
 import qualified Zeno.Elaboration.IR as IR
 import Zeno.Execution.AC (runACAnalysis)
@@ -72,6 +73,7 @@ import Zeno.Execution.Types
     , SubprogramG (..)
     , TrajectoryRef (..)
     , readSimAssertFailed
+    , readSimExitCode
     , simTime
     )
 import qualified Zeno.Execution.Types as Types
@@ -142,6 +144,7 @@ data ZenoOptions = ZenoOptions
     , optWorkLib :: T.Text
     , optAutoOrder :: Bool
     , optCOptLevel :: Int
+    , optGenerics :: [(T.Text, String)]
     }
     deriving (Show)
 
@@ -169,6 +172,7 @@ defaultOptions =
         (T.pack "work")
         True
         1
+        []
 
 -- | Parse a backend name for @--backend@.
 parseBackendName :: String -> Either String BackendTarget
@@ -633,6 +637,23 @@ parseArgs ["--lib-path"] _ = Left "Missing directory argument for --lib-path"
 parseArgs (('-' : '-' : 'l' : 'i' : 'b' : '-' : 'p' : 'a' : 't' : 'h' : '=' : p) : rest) opts
     | null p = Left "Missing directory argument for --lib-path="
     | otherwise = parseArgs rest (opts{optLibPaths = optLibPaths opts ++ [parseLibPathArg p]})
+parseArgs ("-g" : kv : rest) opts = do
+    pair <- parseGenericOverrideArg kv
+    parseArgs rest (opts{optGenerics = optGenerics opts ++ [pair]})
+parseArgs ["-g"] _ = Left "Missing NAME=VALUE argument for -g"
+parseArgs (('-' : 'g' : '=' : kv) : rest) opts = do
+    pair <- parseGenericOverrideArg kv
+    parseArgs rest (opts{optGenerics = optGenerics opts ++ [pair]})
+parseArgs (('-' : 'g' : kv) : rest) opts = do
+    pair <- parseGenericOverrideArg kv
+    parseArgs rest (opts{optGenerics = optGenerics opts ++ [pair]})
+parseArgs ("--generic" : kv : rest) opts = do
+    pair <- parseGenericOverrideArg kv
+    parseArgs rest (opts{optGenerics = optGenerics opts ++ [pair]})
+parseArgs ["--generic"] _ = Left "Missing NAME=VALUE argument for --generic"
+parseArgs (('-' : '-' : 'g' : 'e' : 'n' : 'e' : 'r' : 'i' : 'c' : '=' : kv) : rest) opts = do
+    pair <- parseGenericOverrideArg kv
+    parseArgs rest (opts{optGenerics = optGenerics opts ++ [pair]})
 parseArgs ("--work" : libNm : rest) opts
     | null libNm = Left "Missing library name for --work"
     | otherwise = parseArgs rest (opts{optWorkLib = T.pack libNm})
@@ -734,6 +755,8 @@ printUsage = do
         "  --top <entity>          Specify the top-level entity/configuration to simulate. If omitted, Zeno"
     putStrLn
         "                          will only parse and check the files for syntax/semantic errors."
+    putStrLn
+        "  -g, --generic <K=V>     Override a top-level entity generic (repeatable, e.g. -gWIDTH=8)"
     putStrLn "  --stop-time <time>      Specify simulation stop time (e.g. 1000, 1ms, 50ns)"
     putStrLn "  --no-opt                Disable the optimization pass"
     putStrLn "  --ascii-wave            Print compact ASCII waveform to stdout during simulation"
@@ -884,10 +907,11 @@ runSim target mOut opts = do
                             hFlush stdout
                             elabStartTime <- getCurrentTime
                             let elabDesign =
-                                    elaborate
+                                    elaborateWithGenerics
                                         (optOptimize opts)
                                         (optTrace opts)
                                         (Just topName)
+                                        (optGenerics opts)
                                         analyzed
                                 procs = edProcesses elabDesign
                                 traceMap = edTraceMap elabDesign
@@ -983,10 +1007,11 @@ runCBackendCLI opts mOut elabStartTime lowered = case (optAC opts, optDC opts, o
                             ++ printf "%.4f" (realToFrac totalPrepSecs :: Double)
                             ++ "s). Starting simulation..."
                 hFlush stdout
-        res <- runCBackendWithTrajHook reportCCompiled cCfg mOut (optStopTime opts) lowered
+        res <- runCBackendWithResult reportCCompiled cCfg mOut (optStopTime opts) lowered
         case res of
-            Left err -> putStrLn err >> exitFailure
-            Right trajByReg -> do
+            CBackendError err -> putStrLn err >> exitFailure
+            CBackendSimExit code -> exitWith (ExitFailure code)
+            CBackendOk trajByReg -> do
                 let trajDataMap =
                         Map.fromList
                             [ (sigQ, IM.findWithDefault [] reg trajByReg)
@@ -1195,9 +1220,13 @@ runVMBackend opts traceMap elabStartTime lowered = do
                     _ <- runMeasurementAnalysis (optMeas opts) trajDataMap
                     pure ()
 
+                mExitCode <- readSimExitCode finalState
                 assertFailed <- readSimAssertFailed finalState
-                if assertFailed
-                    then do
-                        putStrLn "Simulation FAILED due to assertion failures."
-                        exitFailure
-                    else exitSuccess
+                case mExitCode of
+                    Just code
+                        | code /= 0 -> exitWith (ExitFailure code)
+                    _
+                        | assertFailed -> do
+                            putStrLn "Simulation FAILED due to assertion failures."
+                            exitFailure
+                        | otherwise -> exitSuccess

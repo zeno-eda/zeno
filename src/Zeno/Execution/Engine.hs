@@ -234,6 +234,7 @@ compileSimStateFromLowered lowered = do
     nextDeltaComplexRef <- newIORef []
     assertFailedRef <- newIORef False
     stopRef <- newIORef False
+    exitCodeRef <- newIORef Nothing
     assertCountsRef <- newIORef IM.empty
     return $
         SimState
@@ -268,6 +269,7 @@ compileSimStateFromLowered lowered = do
             , simSubprogs = subprogIdMap
             , simSubprogByName = subprogByName
             , simStop = stopRef
+            , simExitCode = exitCodeRef
             , simFileInfos = ldFileInfos lowered
             , simFileHandles = FileHandleMap Map.empty
             , simNextFileHandle = 0
