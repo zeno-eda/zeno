@@ -861,7 +861,7 @@ resolveParamType (L _ (IObjDecl _ idents mode mDef)) = do
         IntfMode _ sub -> resolveSubtype sub
         _ -> pure VUndefined
     pure [(ident, ty, isJust mDef) | ident <- idents]
-resolveParamType (L _ (ITypeDecl ident)) =
+resolveParamType (L _ (ITypeDecl ident _)) =
     pure [(ident, VUndefined, False)]
 resolveParamType (L _ (ISubprogDecl spec _)) =
     pure [(specIdent spec, VUndefined, False)]
@@ -943,8 +943,16 @@ walkInterfaceDecl checkTypeFn (IObjDecl objClass idents mode mexpr) = do
             (_, Nothing) -> ObjConstant
         kind = SKObject (fromMaybe defaultClass objClass)
     mapM_ (\ident -> insertDeclSymbol (SymbolInfo ident vtype kind Nothing smode)) idents
-walkInterfaceDecl _ (ITypeDecl ident) =
-    insertDeclSymbol (SymbolInfo ident VUndefined SKType Nothing Nothing)
+walkInterfaceDecl _ (ITypeDecl ident mDef) = do
+    ty <- case mDef of
+        Just (TArray idxs elemSub) -> do
+            elemTy <- resolveSubtype elemSub
+            pure (VArray (map (const VIndexUnconstrained) idxs) elemTy (Just ident))
+        Just (TAccess targetSub) -> do
+            targetTy <- resolveSubtype targetSub
+            pure (VAccess targetTy (Just ident))
+        _ -> pure VUndefined
+    insertDeclSymbol (SymbolInfo ident ty SKType Nothing Nothing)
 walkInterfaceDecl _ (ISubprogDecl spec _) = do
     (name, paramInfos, retTy, d) <- resolveSubprogSpec spec
     let params = [t | (_, t, _) <- paramInfos]
@@ -1137,6 +1145,9 @@ walkDecl checkTypeFn inferExprFn walkDeclL walkSeqStmtL decl = case decl of
                     unless (isAllowedProtDecl d) $
                         throwError
                             "Illegal declaration inside protected type declaration (only subprogram declarations, subprogram instantiations, attribute specifications, and use clauses allowed)"
+                -- Register the protected type name before inspecting its methods so
+                -- methods may reference the enclosing protected type (e.g. SortListPType).
+                insertDeclSymbol (SymbolInfo ident vtype SKType Nothing Nothing)
                 sc <- extractProtectedSubprogs decls
                 let mList =
                         [ (T.toLower (designatorToIdent d), subprogParamModes sp)
@@ -1153,7 +1164,17 @@ walkDecl checkTypeFn inferExprFn walkDeclL walkSeqStmtL decl = case decl of
                         GroupTemplateDecl{} -> walkDeclL dl
                         GroupDecl{} -> walkDeclL dl
                         _ -> pure ()
-                insertDeclSymbol (SymbolInfo ident vtype SKType (Just sc) Nothing)
+                modify' $ \st ->
+                    case stStack st of
+                        (curr : rest) ->
+                            let lowerName = T.toLower ident
+                                updateSym s
+                                    | T.toLower (symIdent s) == lowerName && symKind s == SKType =
+                                        SymbolInfo ident vtype SKType (Just sc) Nothing
+                                    | otherwise = s
+                                syms' = Map.adjust (map updateSym) lowerName (scSymbols curr)
+                             in st{stStack = curr{scSymbols = syms'} : rest}
+                        [] -> st
             analyzeType _ = do
                 vtype <- setTypeId (Just ident) <$> resolveTypeDef def
                 insertDeclSymbol (SymbolInfo ident vtype SKType Nothing Nothing)
@@ -1177,10 +1198,15 @@ walkDecl checkTypeFn inferExprFn walkDeclL walkSeqStmtL decl = case decl of
     IncompleteTypeDecl ident ->
         insertDeclSymbol (SymbolInfo ident (VIncomplete ident) SKType Nothing Nothing)
     SubtypeDecl ident subtype@(SubtypeInd _ parentName _) -> do
-        vtype <- setTypeId (Just ident) <$> resolveSubtype subtype
+        parentTy <- resolveSubtype subtype
+        let vtype = case parentTy of
+                VUndefined -> setTypeId (Just ident) parentTy
+                _ -> parentTy
+            parentIdent = T.toLower (baseTypeName parentName)
         insertDeclSymbol (SymbolInfo ident vtype SKType Nothing Nothing)
-        let parentIdent = T.toLower (baseTypeName parentName)
-        modify' $ \st -> st{stSubtypes = Map.insert (T.toLower ident) parentIdent (stSubtypes st)}
+        when (T.toLower ident /= parentIdent) $
+            modify' $ \st ->
+                st{stSubtypes = Map.insert (T.toLower ident) parentIdent (stSubtypes st)}
     SubprogDecl spec -> do
         ctx <- asks envContext
         (name, paramInfos, retTy, d) <- resolveSubprogSpec spec
@@ -1470,16 +1496,63 @@ walkDecl checkTypeFn inferExprFn walkDeclL walkSeqStmtL decl = case decl of
                         $ "Undeclared alias target: " ++ T.unpack tid
                     pure Nothing
             _ -> pure Nothing
+        mSigSym <- case cleanTarget of
+            NSignature baseName (Signature paramTMs mRetTM) -> do
+                paramTys <-
+                    mapM
+                        (\(TypeMark tm) -> resolveSubtype (SubtypeInd Nothing tm Nothing))
+                        paramTMs
+                mRetTy <-
+                    traverse
+                        (\(TypeMark tm) -> resolveSubtype (SubtypeInd Nothing tm Nothing))
+                        mRetTM
+                baseSyms <- resolveName resolveSubtype baseName
+                subs <- gets stSubtypes
+                let paramMatches pt sigPt = pt == VUndefined || typesConformWith subs pt sigPt
+                    matchesSig s = case symKind s of
+                        SKSubprogram _ pInfos rTy ->
+                            let sParams = [t | (_, t, _) <- pInfos]
+                             in length sParams == length paramTys
+                                    && and (zipWith paramMatches sParams paramTys)
+                                    && retTypesConformWith subs rTy mRetTy
+                        _ -> False
+                    specializeWildcards s = case symKind s of
+                        SKSubprogram pur pInfos rTy ->
+                            let pInfos' =
+                                    [ (pn, if pt == VUndefined then sigPt else pt, pm)
+                                    | ((pn, pt, pm), sigPt) <- zip pInfos paramTys
+                                    ]
+                                rTy' = case (rTy, mRetTy) of
+                                    (Just VUndefined, Just sigR) -> Just sigR
+                                    _ -> rTy
+                                symTy' =
+                                    VSubprogram
+                                        [t | (_, t, _) <- pInfos']
+                                        rTy'
+                                        Nothing
+                             in s{symType = symTy', symKind = SKSubprogram pur pInfos' rTy'}
+                        _ -> s
+                pure (fmap specializeWildcards (find matchesSig baseSyms))
+            _ -> pure Nothing
         inferredTy <-
             catchError (Just . rExprType <$> inferExprFn (EName target)) (\_ -> pure Nothing)
         syms <- lookupSymbol targetIdent <$> get
         let (targetKind, fallbackTy) = case mExt of
                 Just extInfo -> extInfo
-                Nothing -> case syms of
-                    (s : _) -> (symKind s, symType s)
-                    [] -> (SKObject ObjConstant, VUndefined)
+                Nothing -> case mSigSym of
+                    Just sigSym -> (symKind sigSym, symType sigSym)
+                    Nothing -> case syms of
+                        (s : _) -> (symKind s, symType s)
+                        [] -> (SKObject ObjConstant, VUndefined)
         ty <- maybe (pure (fromMaybe fallbackTy inferredTy)) resolveSubtype mtype
-        insertDeclSymbol (SymbolInfo ident ty targetKind Nothing Nothing)
+        let symInfo = SymbolInfo ident ty targetKind Nothing Nothing
+        case targetKind of
+            SKSubprogram _ pInfos rTy ->
+                checkSubprogDuplicationAndInsert False ident [t | (_, t, _) <- pInfos] rTy symInfo
+            SKEnumLiteral ->
+                modify' (insertSymbol symInfo)
+            _ ->
+                insertDeclSymbol symInfo
         where
             isCharTok t = T.length t >= 2 && T.isPrefixOf "'" t && T.isSuffixOf "'" t
             isOpTok t = T.length t >= 2 && T.isPrefixOf "\"" t && T.isSuffixOf "\"" t
@@ -1761,6 +1834,10 @@ typesConformWith subs (VRecord f1 m1) (VRecord f2 m2) =
                 f2
             )
 typesConformWith _ (VString _ _) (VString _ _) = True
+typesConformWith _ (VString _ _) (VArray [_] (VEnum _ (Just c)) _)
+    | T.toLower c == "character" = True
+typesConformWith _ (VArray [_] (VEnum _ (Just c)) _) (VString _ _)
+    | T.toLower c == "character" = True
 typesConformWith subs (VFile t1 m1) (VFile t2 m2) =
     matchNames m1 m2 && typesConformWith subs t1 t2
 typesConformWith subs (VAccess t1 m1) (VAccess t2 m2) =

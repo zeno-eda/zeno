@@ -32,6 +32,7 @@ import Zeno.Elaboration.IR
     , TraceType (..)
     , Value (..)
     , isTraceBitCharLike
+    , logic9ToWord8
     )
 import Zeno.Execution.Types (MemoryPool, readMemPool)
 
@@ -176,18 +177,16 @@ formatWaveValue _type val = case val of
     VReal r -> show r
     VBool b -> if b then "true" else "false"
     VTime t -> show t ++ " fs"
-    VEnum i -> case _type of
-        TraceEnum literals
-            | i >= 0
-            , Just lit <- listToMaybe (drop i literals) -> case lit of
-                TraceEnumChar c -> [c]
-                TraceEnumId name -> T.unpack name
-        _ -> show i
+    VEnum i -> formatEnumIdx i
+    VBit b -> formatEnumIdx (fromIntegral b)
+    VLogic l -> formatEnumIdx (fromEnum l)
+    VString s -> T.unpack s
+    VBitVector bs -> formatBitBytes (BS.unpack bs)
     VLogicVector bs -> formatBits (BS.unpack bs)
     VArray vals -> case _type of
         TraceArray True elemType _ _
             | isTraceBitCharLike elemType ->
-                formatBits (map (\case VEnum i -> fromIntegral i; _ -> 0) vals)
+                formatBits (map valToWord8 vals)
         _ -> "[" ++ intercalate "," (map (formatWaveValue TraceUnknown) vals) ++ "]"
     VRecordVal fields ->
         "{"
@@ -202,8 +201,28 @@ formatWaveValue _type val = case val of
                 [T.unpack k ++ ":" ++ formatWaveValue TraceUnknown v | (k, v) <- Map.toList fields]
             ++ "}"
     VHeapRef h -> "href(" ++ show h ++ ")"
+    VFile fd -> "file(" ++ show fd ++ ")"
+    VProtectedVal _ -> "<protected>"
     VNull -> "U"
     where
+        formatEnumIdx i = case _type of
+            TraceEnum literals
+                | i >= 0
+                , Just lit <- listToMaybe (drop i literals) -> case lit of
+                    TraceEnumChar c -> [c]
+                    TraceEnumId name -> T.unpack name
+            _ -> show i
+
+        valToWord8 (VEnum i) = fromIntegral i
+        valToWord8 (VBit b) = b
+        valToWord8 (VLogic l) = logic9ToWord8 l
+        valToWord8 _ = 0
+
+        formatBitBytes ws =
+            let bitChars = map (\w -> if w == 0 then '0' else '1') ws
+             in if length bitChars <= 8
+                    then bitChars
+                    else "0x" ++ binToHex bitChars
         valueToBitChar (TraceEnum literals) (VEnum i)
             | i >= 0
             , Just lit <- listToMaybe (drop i literals) = case lit of

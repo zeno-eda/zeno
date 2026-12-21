@@ -1841,6 +1841,7 @@ analyzeFnStackLocals plan globalExcluded cblks
             LoadGCElem h _ _ -> [h]
             StoreGCElem h _ _ -> [h]
             FreeGC h -> [h]
+            SetGCBounds h l _ -> [h, l]
             CopyMem s d cnt ->
                 [s .. s + max 0 (cnt - 1)] ++ [d .. d + max 0 (cnt - 1)]
             AllocGC s cnt _ -> [s .. s + max 0 (cnt - 1)]

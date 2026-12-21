@@ -109,6 +109,7 @@ import Zeno.Execution.Types
     ( Event (..)
     , MemoryPool (..)
     , allocGCHeap
+    , getGCHeapBounds
     , readGCHeap
     , readMemPool
     , valFromTagInt
@@ -1057,23 +1058,48 @@ execLoadArrayAttrIO mem !rarr !rdest !attrKind !isDownto = do
             let !res = calcArrayAttr attrKind len isDownto
             unsafeWriteArray (mpInts mem) rdest res
             unsafeWriteArray (mpTags mem) rdest TagInt
+        writeAttrWithBounds :: Int -> Int -> Bool -> IO ()
+        writeAttrWithBounds !len !lo !bd = do
+            let !res = case attrKind of
+                    AttrLength -> len
+                    AttrLeft -> lo
+                    AttrRight -> if bd then lo - len + 1 else lo + len - 1
+                    AttrLow -> if bd then lo - len + 1 else lo
+                    AttrHigh -> if bd then lo else lo + len - 1
+            unsafeWriteArray (mpInts mem) rdest res
+            unsafeWriteArray (mpTags mem) rdest TagInt
+        writeValAttr :: Value -> IO ()
+        writeValAttr actualArr = case actualArr of
+            VArray items -> writeAttr (length items)
+            VBitVector bs -> writeAttr (BS.length bs)
+            VLogicVector bs -> writeAttr (BS.length bs)
+            VString s
+                | attrKind == AttrLength -> do
+                    unsafeWriteArray (mpInts mem) rdest (T.length s)
+                    unsafeWriteArray (mpTags mem) rdest TagInt
+                | otherwise ->
+                    error $ "Unsupported string attribute in LoadArrayAttr: " ++ show attrKind
+            _ -> do
+                unsafeWriteArray (mpInts mem) rdest 0
+                unsafeWriteArray (mpTags mem) rdest TagInt
         fallbackAttr :: MemIndex -> IO ()
         fallbackAttr !idx = do
             vArr <- readMemPool mem idx
-            actualArr <- derefMemIO mem vArr
-            case actualArr of
-                VArray items -> writeAttr (length items)
-                VBitVector bs -> writeAttr (BS.length bs)
-                VLogicVector bs -> writeAttr (BS.length bs)
-                VString s
-                    | attrKind == AttrLength -> do
-                        unsafeWriteArray (mpInts mem) rdest (T.length s)
-                        unsafeWriteArray (mpTags mem) rdest TagInt
-                    | otherwise ->
-                        error $ "Unsupported string attribute in LoadArrayAttr: " ++ show attrKind
-                _ -> do
-                    unsafeWriteArray (mpInts mem) rdest 0
-                    unsafeWriteArray (mpTags mem) rdest TagInt
+            case vArr of
+                VHeapRef h -> do
+                    mBounds <- getGCHeapBounds (mpHeap mem) h
+                    actualArr <- derefMemIO mem vArr
+                    case mBounds of
+                        Just (lo, bd) ->
+                            let !len = case actualArr of
+                                    VArray items -> length items
+                                    VBitVector bs -> BS.length bs
+                                    VLogicVector bs -> BS.length bs
+                                    VString s -> T.length s
+                                    _ -> 0
+                             in writeAttrWithBounds len lo bd
+                        Nothing -> writeValAttr actualArr
+                _ -> derefMemIO mem vArr >>= writeValAttr
 
 -- | Fast unboxed LoadArray execution handling TagLogicVector, TagBitVector, and TagArray
 -- directly via mpTags/mpCompos without boxed getArrFromMem overhead.

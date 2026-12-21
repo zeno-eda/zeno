@@ -240,7 +240,7 @@ lowerDesignVectors
     -> [[Instr]]
     -> [([MemIndex], [Instr])]
     -> [(Int, MemIndex, [(Int, ParamMode)], Int, Int, [Instr])]
-    -> [[Instr]]
+    -> [(Int, [ParamMode], [Instr])]
     -> SignalDriverMap
     -> IS.IntSet
     -> IS.IntSet
@@ -305,7 +305,10 @@ lowerDesignVectors
                        ]
 
             coroGlobalUses :: IS.IntSet
-            coroGlobalUses = collectStreamRegUses coroSubInsts
+            coroGlobalUses = collectStreamRegUses [ins | (_, _, ins) <- coroSubInsts]
+
+            coroModes :: IM.IntMap [ParamMode]
+            coroModes = IM.fromList [(sid, modes) | (sid, modes, _) <- coroSubInsts]
 
             pureModes :: IM.IntMap [ParamMode]
             pureModes = IM.fromList [(psrId r, map snd (psrParamOffsets r)) | r <- pureRefs]
@@ -471,6 +474,7 @@ lowerDesignVectors
                 LoadGCElem h _ d -> IS.insert h (IS.insert d s)
                 StoreGCElem h _ _ -> IS.insert h s
                 FreeGC h -> IS.insert h s
+                SetGCBounds h l _ -> IS.insert h (IS.insert l s)
                 ScheduleArraySliceAssign _ _ _ _ _ _ _ t _ -> IS.insert t s
                 ConstructArray _ d -> IS.insert d s
                 InitArray d sz v -> case (IM.lookup sz cInts, v) of
@@ -1568,6 +1572,7 @@ lowerDesignVectors
                     { reVecRegs = vlRegsMap
                     , reVecArrays = vlVecArraysMap
                     , rePureById = pureById
+                    , reCoroModes = coroModes
                     , reGlobalConsts = globalConstInts
                     , reElemSet = finalElemSet
                     , reBitSet = finalBitSet
@@ -1861,6 +1866,8 @@ data RewriteEnv = RewriteEnv
       -- ^ Accepted 1D lowered vector arrays keyed by global 'MemIndex'.
     , rePureById :: !(IM.IntMap PureSubRef)
       -- ^ Analyzed pure subprogram frames keyed by numeric subprogram ID.
+    , reCoroModes :: !(IM.IntMap [ParamMode])
+      -- ^ Parameter modes for non-pure (coroutine) subprograms keyed by ID.
     , reGlobalConsts :: !(IM.IntMap Int)
       -- ^ Immutable global integer constants available for folding.
     , reElemSet :: !IS.IntSet
@@ -1884,6 +1891,7 @@ rewriteStream env toGlobal !nextMem0 insts =
         vl = reVecRegs env
         vlArr = reVecArrays env
         pureById = rePureById env
+        coroModes = reCoroModes env
         globalConsts = reGlobalConsts env
         elemSet = reElemSet env
         bitSet = reBitSet env
@@ -2221,6 +2229,8 @@ rewriteStream env toGlobal !nextMem0 insts =
             Call (UserSubprog sid _) acts d
                 | Just psr <- IM.lookup (unSubId sid) pureById ->
                     rewritePureCall st psr acts d inst
+                | Just modes <- IM.lookup (unSubId sid) coroModes ->
+                    rewriteCoroCall st modes acts d inst
             -- Metadata-only queries on signals/arrays work directly on lowered MemIndex:
             Wait{} -> ([inst], st)
             LoadEvent{} -> ([inst], st)
@@ -2419,6 +2429,38 @@ rewriteStream env toGlobal !nextMem0 insts =
                                 _ -> orig
                          in (preIn ++ [call'] ++ postOut, st1)
 
+        -- For non-pure (coroutine) subprogram calls, box every lowered vector
+        -- actual into a scratch slot and unbox ParamOut/ParamInOut actuals (and
+        -- any lowered vector return target) back after the call returns.
+        rewriteCoroCall !st0 modes acts d orig =
+            let paddedModes = modes ++ repeat ParamIn
+                stepArg (!pre, !post, !newActs, !st) (act, md) =
+                    case vInfo act of
+                        Just (VecSlotInfo k w _ _) ->
+                            let (sc, st') = allocBoxScratch st
+                                pre' = pre ++ [BoxVec k w act sc]
+                                post' =
+                                    if md == ParamOut || md == ParamInOut
+                                        then post ++ [UnboxVec k w sc act]
+                                        else post
+                             in (pre', post', sc : newActs, st')
+                        Nothing -> (pre, post, act : newActs, st)
+                (preIn, postOut, revActs, st1) =
+                    foldl' stepArg ([], [], [], st0) (zip acts paddedModes)
+                acts' = reverse revActs
+             in case (d >= 0, vInfo d) of
+                    (True, Just (VecSlotInfo k w _ _)) ->
+                        let (sc, st2) = allocBoxScratch st1
+                            call' = case orig of
+                                Call t _ _ -> Call t acts' sc
+                                _ -> orig
+                         in (preIn ++ [call', UnboxVec k w sc d] ++ postOut, st2)
+                    _ ->
+                        let call' = case orig of
+                                Call t _ _ -> Call t acts' d
+                                _ -> orig
+                         in (preIn ++ [call'] ++ postOut, st1)
+
         -- Generic cold-boundary wrapper: box any lowered inputs, unbox any lowered def.
         wrapBoundary !st0 orig =
             let uses = getUses orig
@@ -2495,6 +2537,7 @@ remapUsesWith f = \case
     CopyMem s d cnt -> CopyMem (f s) (f d) cnt
     AllocGC s cnt d -> AllocGC (f s) cnt d
     FreeGC h -> FreeGC (f h)
+    SetGCBounds h l bd -> SetGCBounds (f h) (f l) bd
     Image fmt s d -> Image fmt (f s) d
     Value fmt s d -> Value fmt (f s) d
     Cast ck s d -> Cast ck (f s) d

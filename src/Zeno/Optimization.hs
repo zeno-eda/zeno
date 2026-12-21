@@ -222,9 +222,12 @@ getDefsAll :: Map.Map Text (SubprogramG step) -> Instr -> [MemIndex]
 getDefsAll subprogMap inst = case inst of
     Call target actuals d ->
         let retCount = case lookupSubprogOpt target subprogMap of
-                Just sub -> max 1 (subReturnCount sub)
+                Just sub -> subReturnCount sub
                 Nothing -> 1
-            retSlots = if retCount > 1 then [d .. d + retCount - 1] else [d]
+            retSlots
+                | retCount > 1 = [d .. d + retCount - 1]
+                | retCount == 1 = [d]
+                | otherwise = []
          in retSlots ++ callOuts target actuals subprogMap
     StoreArray a _ _ _ _ -> [a]
     StoreSlice a _ _ _ _ _ _ -> [a]
@@ -339,10 +342,10 @@ inlineHelper nextMem nextCallID subprogMap tagsAndInsts =
                     | abs idx <= subParamCount sub = fromMaybe idx (lookupAt (abs idx - 1) actuals)
                     | abs idx <= numLocals = newLocalsStart + (abs idx - 1)
                     | otherwise = idx
-                retCount = max 1 (subReturnCount sub)
+                retCount = subReturnCount sub
                 retBase = subReturnIdx sub
                 finalRemap idx
-                    | idx <= retBase && idx > retBase - retCount && idx < 0 =
+                    | retCount > 0 && idx <= retBase && idx > retBase - retCount && idx < 0 =
                         retDest + (retBase - idx)
                     | otherwise = remap idx
                 remapMap = Map.fromList [(i, finalRemap i) | i <- [-numLocals .. -1]]
@@ -1083,7 +1086,15 @@ destructSSA nextMem ssaStart versionMap cfgRaw =
                         withMovesNoPhis
         isNoOpMove (Move s d) = s == d
         isNoOpMove _ = False
-        linearBlocks = sortOn bbID (IM.elems renamedBlocks)
+        -- Keep the entry block (head cfgRaw) at PC 0 even if a pass (such as
+        -- LICM hoisting a preheader before block 0) gave it a higher bbID.
+        linearBlocks = case cfgRaw of
+            (entry : _) ->
+                let eid = bbID entry
+                    allBlocks = IM.elems renamedBlocks
+                 in filter ((== eid) . bbID) allBlocks
+                        ++ sortOn bbID (filter ((/= eid) . bbID) allBlocks)
+            [] -> sortOn bbID (IM.elems renamedBlocks)
         pairWithNext [] = []
         pairWithNext [b] = [(b, Nothing)]
         pairWithNext (b1 : b2 : bs) = (b1, Just (bbID b2)) : pairWithNext (b2 : bs)
@@ -1248,7 +1259,10 @@ commonSubexprElim subprogMap fixed ssaStart versionMap cfg
                     children = Map.findWithDefault [] bId domTree
                  in foldl'
                         ( \(currR, currBlks) childId ->
-                            let (childR, childBlks) = processBlock childId rMap' eMap' currBlks
+                            let childEMap
+                                    | Map.findWithDefault [] childId preds == [bId] = eMap'
+                                    | otherwise = Map.filter (not . cseUsesFixed) eMap'
+                                (childR, childBlks) = processBlock childId rMap' childEMap currBlks
                              in (Map.union childR currR, childBlks)
                         )
                         (rMap', blks')
@@ -1293,7 +1307,7 @@ processInstrCSE subprogMap fixed ssaStart versionMap (r, e, is) inst
         !inst' = if Map.null r then inst else renameInstr inst r
         ePurged
             | Map.null e = e
-            | isProcessSuspend inst =
+            | isProcessSuspend inst || isEffectfulCall inst' =
                 Map.filter (not . cseUsesFixed) e
             | otherwise = case getDefsAll subprogMap inst' of
                 [] -> e
@@ -1322,8 +1336,13 @@ getExprKey inst = case inst of
     IntToEnum s1 _ -> Just (IntToEnum s1 (-1))
     Cast t s1 _ -> Just (Cast t s1 (-1))
     LoadRecordField r f _ -> Just (LoadRecordField r f (-1))
-    LoadGCField h off _ -> Just (LoadGCField h off (-1))
     _ -> Nothing
+
+-- | Check if an instruction is a call that may read or mutate global/heap state.
+isEffectfulCall :: Instr -> Bool
+isEffectfulCall (Call (NativeIntrinsic (IntrinVectorPkg _)) _ _) = False
+isEffectfulCall Call{} = True
+isEffectfulCall _ = False
 
 -- | Check if an instruction suspends the current process execution.
 isProcessSuspend :: Instr -> Bool
@@ -1331,7 +1350,8 @@ isProcessSuspend Wait{} = True
 isProcessSuspend Halt = True
 isProcessSuspend _ = False
 
--- | Optimize all compiled subprogram bodies safely for negative frame slots.
+-- | Optimize all compiled subprogram bodies safely for negative frame slots
+-- while preserving all writes to global registers (@>= 0@).
 optimizeSubprograms :: Map.Map k (SubprogramG step) -> Map.Map k (SubprogramG step)
 optimizeSubprograms = Map.map optSub
     where
@@ -1339,7 +1359,15 @@ optimizeSubprograms = Map.map optSub
             | null optInsts = sub
             | otherwise = sub{subInsts = listArray (0, length optInsts - 1) optInsts}
             where
-                optInsts = compactFlatInstsWith IS.empty (elems (subInsts sub))
+                insts = elems (subInsts sub)
+                globalRegs =
+                    foldl'
+                        ( \acc inst ->
+                            maybe acc (\d -> if d >= 0 then IS.insert d acc else acc) (getDef inst)
+                        )
+                        IS.empty
+                        insts
+                optInsts = compactFlatInstsWith globalRegs insts
 
 -- | Run final post-combining cleanup over sequential processes cleanly inside Optimizer.
 optimizePostCombine :: Set.Set MemIndex -> [ProcessG step frame] -> [ProcessG step frame]
@@ -1565,6 +1593,7 @@ flatMutatedRegs inst =
         StoreRecordField r _ _ -> [r]
         StoreGCField h _ _ -> [h]
         FreeGC h -> [h]
+        SetGCBounds h _ _ -> [h]
         Call (NativeIntrinsic (IntrinForeign fSpec)) actuals _ ->
             [act | (fa, act) <- zip (fcArgs fSpec) actuals, faMode fa /= ParamIn]
         _ -> []
@@ -1668,6 +1697,7 @@ collectLocalProtected = foldl' step IS.empty
             LoadGCElem h _ d -> IS.insert h (IS.insert d s)
             StoreGCElem h _ v -> IS.insert h (IS.insert v s)
             FreeGC h -> IS.insert h s
+            SetGCBounds h l _ -> IS.insert h (IS.insert l s)
             LoadGCField h _ d -> IS.insert h (IS.insert d s)
             StoreGCField h _ v -> IS.insert h (IS.insert v s)
             Equ r1 r2 d -> IS.insert r1 (IS.insert r2 (IS.insert d s))
@@ -1826,12 +1856,21 @@ optimizeElaboratedProcesses
             rawProcs = [(elems (procInsts p), procID p) | p <- normalProcs]
             (nextMemAfterWait, inlinedNormalProcs) =
                 inlineWaitProceduresAll initNextMem subprogMap rawProcs
+            subprogGlobalReads =
+                Set.fromList
+                    [ r
+                    | sub <- Map.elems subprogMap
+                    , inst <- elems (subInsts sub)
+                    , r <- getUses inst
+                    , r >= 0
+                    ]
+            effectiveFixedIndices = Set.union fixedIndices subprogGlobalReads
             (nextMem, optimizedNormalProcs)
                 | optimize =
                     optimizeProcessesFull
                         nextMemAfterWait
                         subprogMap
-                        fixedIndices
+                        effectiveFixedIndices
                         traceMap
                         inlinedNormalProcs
                 | otherwise = (nextMemAfterWait, inlinedNormalProcs)
@@ -1843,8 +1882,10 @@ optimizeElaboratedProcesses
                 | (insts, pid) <- optimizedProcs
                 , Just p <- [IM.lookup pid procMap]
                 ]
-            dseRootSignals = Set.union observableRoots (Set.fromList (map tsIndex traceMap))
-            postCombineFixed = Set.union fixedIndices (Set.fromList (map tsIndex traceMap))
+            dseRootSignals =
+                Set.unions [observableRoots, subprogGlobalReads, Set.fromList (map tsIndex traceMap)]
+            postCombineFixed =
+                Set.unions [effectiveFixedIndices, Set.fromList (map tsIndex traceMap)]
             prunedProcessList
                 | optimize =
                     eliminateDeadProcessesAndSignalsWithOpts

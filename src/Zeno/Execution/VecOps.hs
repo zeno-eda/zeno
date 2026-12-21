@@ -293,19 +293,22 @@ vecLoadSliceIO !mem !kind !srcWidth !dstWidth !srcOff !dstOff !actualStart !step
     let !arr = mpVecWords mem
         !dstWords = vecWordCount kind dstWidth
         !tMask = vecTrailingMask kind dstWidth
-    if step == 1 && actualStart >= 0 && actualStart + dstWidth <= srcWidth
-        then extractContiguous arr kind srcOff dstOff actualStart dstWords tMask
-        else do
-            clearWords arr dstOff dstWords
-            let copyLoop !i
-                    | i >= dstWidth = return ()
-                    | otherwise = do
-                        let !srcPos = actualStart + i * step
-                        when (srcPos >= 0 && srcPos < srcWidth) $ do
-                            el <- readElemRaw arr kind srcOff srcPos
-                            writeElemRaw arr kind dstOff i el
-                        copyLoop (i + 1)
-            copyLoop 0
+    if step == 0
+        then clearWords arr dstOff dstWords
+        else
+            if step == 1 && actualStart >= 0 && actualStart + dstWidth <= srcWidth
+                then extractContiguous arr kind srcOff dstOff actualStart dstWords tMask
+                else do
+                    clearWords arr dstOff dstWords
+                    let copyLoop !i
+                            | i >= dstWidth = return ()
+                            | otherwise = do
+                                let !srcPos = actualStart + i * step
+                                when (srcPos >= 0 && srcPos < srcWidth) $ do
+                                    el <- readElemRaw arr kind srcOff srcPos
+                                    writeElemRaw arr kind dstOff i el
+                                copyLoop (i + 1)
+                    copyLoop 0
 
 -- | Extract a forward contiguous slice using word-shifted SWAR operations.
 {-# INLINE extractContiguous #-}
@@ -407,10 +410,11 @@ vecStoreSliceInArrIO
     -> Int
     -> Int
     -> IO ()
-vecStoreSliceInArrIO !srcArr !dstArr !kind !dstWidth !srcWidth !dstOff !srcOff !actualStart !step =
-    if step == 1 && actualStart >= 0 && actualStart + srcWidth <= dstWidth
-        then insertContiguous srcArr dstArr kind dstOff srcOff actualStart srcWidth
-        else go 0
+vecStoreSliceInArrIO !srcArr !dstArr !kind !dstWidth !srcWidth !dstOff !srcOff !actualStart !step
+    | step == 0 = return ()
+    | step == 1 && actualStart >= 0 && actualStart + srcWidth <= dstWidth =
+        insertContiguous srcArr dstArr kind dstOff srcOff actualStart srcWidth
+    | otherwise = go 0
     where
         go !i
             | i >= srcWidth = return ()

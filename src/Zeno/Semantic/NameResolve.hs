@@ -62,7 +62,8 @@ import Zeno.Semantic.Env (Analyzer, recordExprResolution, throwError)
 import Zeno.Semantic.RAST (RExpr (..), RExprDesc (..))
 import Zeno.Semantic.SymbolTable (SymbolTable (..), lookupSymbol, rootScope, useScope)
 import Zeno.Semantic.Types
-    ( ResolvedBinding (..)
+    ( FormalSpec
+    , ResolvedBinding (..)
     , Scope (..)
     , SymbolInfo (..)
     , SymbolKind (..)
@@ -98,10 +99,14 @@ getProtectedTypeName (VProtected name mId)
 getProtectedTypeName (VAccess t _) = getProtectedTypeName t
 getProtectedTypeName _ = Nothing
 
--- | Extract return type if symbol is a subprogram.
+-- | Check if all formal parameters have default expressions (callable with 0 args).
+allHaveDefaults :: [FormalSpec] -> Bool
+allHaveDefaults = all (\(_, _, hasDef) -> hasDef)
+
+-- | Extract return type if symbol is a subprogram callable with 0 arguments.
 extractIfSubprogram :: SymbolInfo -> VType
 extractIfSubprogram s
-    | SKSubprogram _ [] (Just ret) <- symKind s = ret
+    | SKSubprogram _ ps (Just ret) <- symKind s, allHaveDefaults ps = ret
     | VSubprogram [] (Just ret) _ <- symType s = ret
     | otherwise = symType s
 
@@ -120,7 +125,7 @@ orderNullarySyms symList = case bestNullary of
     Nothing -> symList
     where
         getNullaryRet s
-            | SKSubprogram _ [] (Just r) <- symKind s = Just r
+            | SKSubprogram _ ps (Just r) <- symKind s, allHaveDefaults ps = Just r
             | VSubprogram [] (Just r) _ <- symType s = Just r
             | otherwise = Nothing
         isStringRet (Just (VString{})) = True
@@ -202,6 +207,7 @@ resolveName resolveSubtypeFn (NSelected name ident)
     | otherwise = fallbackSelected
     where
         fallbackSelected = do
+            st <- get
             parents <- resolveName resolveSubtypeFn name
             case parents of
                 (p : _)
@@ -209,17 +215,17 @@ resolveName resolveSubtypeFn (NSelected name ident)
                     , VAccess targetTy _ <- symType p ->
                         pure [SymbolInfo "all" targetTy (symKind p) Nothing (symMode p)]
                     | Just sc <- symScope p -> returnSyms p sc
-                    | VRecord fields _ <- symType p ->
+                    | Just fields <- lookupRecordFields st (symType p) ->
                         pure $ case find (\(n, _) -> T.toLower n == T.toLower ident) fields of
                             Just (_, fTy) -> [SymbolInfo ident fTy (symKind p) Nothing (symMode p)]
                             Nothing -> []
                     | Just ptName <- getProtectedTypeName (symType p) -> do
-                        st <- get
                         let visMatches =
                                 [tSym | tSym <- lookupSymbol ptName st, isJust (symScope tSym)]
                             pkgMatches =
                                 [ tSym
-                                | syms <- Map.elems (scSymbols (rootScope st))
+                                | searchScope <- rootScope st : Map.elems (stLibraries st)
+                                , syms <- Map.elems (scSymbols searchScope)
                                 , pSym <- syms
                                 , SKPackage{} <- [symKind pSym]
                                 , Just pSc <- [symScope pSym]
@@ -232,11 +238,17 @@ resolveName resolveSubtypeFn (NSelected name ident)
                     | otherwise -> pure []
                 [] -> case stripNameAnnot name of
                     NIndexed inner _ -> do
-                        st <- get
                         if null (lookupSymbol (nameToHeadIdent inner) st)
                             then pure []
                             else pure (lookupSymbol ident st)
-                    _ -> lookupSymbol ident <$> get
+                    _ -> pure (lookupSymbol ident st)
+        lookupRecordFields _ (VRecord fields _) = Just fields
+        lookupRecordFields st (VAccess target _) = lookupRecordFields st target
+        lookupRecordFields st (VIncomplete rName) =
+            case [fields | s <- lookupSymbol rName st, symKind s == SKType, VRecord fields _ <- [symType s]] of
+                (fields : _) -> Just fields
+                [] -> Nothing
+        lookupRecordFields _ _ = Nothing
         returnSyms parentSym sc = case syms of
             []
                 | T.toLower (symIdent parentSym) == "standard" -> lookupSymbol ident <$> get
@@ -265,6 +277,11 @@ resolveName resolveSubtypeFn (NIndexed prefix _) =
     where
         unwrapIndexed sym = case symType sym of
             VArray (_ : rest) elemTy _ ->
+                sym
+                    { symType = if null rest then elemTy else VArray rest elemTy Nothing
+                    , symScope = Nothing
+                    }
+            VAccess (VArray (_ : rest) elemTy _) _ ->
                 sym
                     { symType = if null rest then elemTy else VArray rest elemTy Nothing
                     , symScope = Nothing
@@ -453,8 +470,8 @@ resolveNameAndTypeWith resolveSubtypeFn inferExprFn resolveOverloadFn = go
                     SKSubprogram _ _ Nothing -> True
                     _ -> False
                 isNullaryArrayFn sym = case symKind sym of
-                    SKSubprogram _ [] (Just (VArray{})) -> True
-                    SKSubprogram _ [] (Just (VString{})) -> True
+                    SKSubprogram _ ps (Just (VArray{})) | allHaveDefaults ps -> True
+                    SKSubprogram _ ps (Just (VString{})) | allHaveDefaults ps -> True
                     _ -> False
                 isNumericVTy (VInteger{}) = True
                 isNumericVTy (VReal{}) = True
@@ -598,6 +615,8 @@ resolveNameAndTypeWith resolveSubtypeFn inferExprFn resolveOverloadFn = go
             pure (RExpr resTy BindNone (RName name'))
             where
                 attrType (VArray _ _ _) = VInteger Nothing Nothing
+                attrType (VString _ _) = VInteger Nothing Nothing
+                attrType (VAccess inner _) = attrType inner
                 attrType ty = baseType ty
                 baseType (VInteger _ _) = VInteger Nothing Nothing
                 baseType (VReal _ _) = VReal Nothing Nothing

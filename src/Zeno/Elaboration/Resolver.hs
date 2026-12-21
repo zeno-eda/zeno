@@ -160,6 +160,12 @@ resolveNameInfoImpl = go . stripLibraryPrefix
                         return (-1, vtype, AST.ObjConstant)
                     | Map.member lowerName (esPackages s) || Map.member lowerName (esPkgInsts s) ->
                         return (-1, ST.VUndefined, AST.ObjPackage)
+                    | lowerName `elem` ["fs", "ps", "ns", "us", "ms", "sec", "min", "hr"] ->
+                        return
+                            ( -1
+                            , ST.VPhysical Nothing "fs" [] (Just "time")
+                            , AST.ObjConstant
+                            )
                     | otherwise -> do
                         mType <- resolveTypeName (NSimple i)
                         case mType of
@@ -319,6 +325,7 @@ resolveNameInfoImpl = go . stripLibraryPrefix
                         return (-1, ST.VString Nothing (Just "string"), AST.ObjConstant)
                     | otherwise ->
                         return (-1, ST.VInteger Nothing Nothing, AST.ObjConstant)
+        go (NSignature baseName _) = go baseName
         go other = throwError $ "Unsupported name for resolution: " ++ show other
 
         resolveFromPkgInst pkgName lowerField inst

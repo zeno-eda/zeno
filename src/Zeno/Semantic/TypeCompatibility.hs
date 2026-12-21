@@ -140,7 +140,10 @@ bindActualsWith getFormal getActual toFormalName formals actuals
                          in processNamed acc' rest
                     _ -> do
                         n <- resolveFormalName formalName
-                        processNamed (Map.insert (T.toLower n) (getActual item) acc) rest
+                        let lowerN = T.toLower n
+                        if lowerN `elem` allNames
+                            then processNamed (Map.insert lowerN (getActual item) acc) rest
+                            else Nothing
             | otherwise = Nothing
 
 -- | The cost of an implicit type conversion from one VHDL type to another.
@@ -184,7 +187,10 @@ namesCompatible subtypes n1 n2 =
             b1 == b2
                 || bothIn ["std_logic", "std_ulogic"]
                 || bothIn ["std_logic_vector", "std_ulogic_vector"]
-                || bothIn ["integer", "natural", "positive"]
+                || bothIn ["unsigned", "unresolved_unsigned", "u_unsigned"]
+                || bothIn ["signed", "unresolved_signed", "u_signed"]
+                || bothIn ["integer", "natural", "positive", "width"]
+                || bothIn ["time", "delay_length"]
             where
                 b1 = T.toLower i1
                 b2 = T.toLower i2
@@ -273,7 +279,7 @@ typeConversionCost subtypes (VString _ n1) (VString _ n2)
 -- String ↔ Array cross-compatibility (implicit conversion).
 typeConversionCost subtypes (VString _ n1) (VArray _ elemType n2)
     | isCharacterElem elemType
-        || (isNothing n1 && isCharType elemType)
+        || (isNothing n1 && (isCharType elemType || elemType == VUndefined))
         || (isJust n1 && isJust n2 && namesCompatible subtypes n1 n2) =
         CostImplicit
     | otherwise = CostIncompatible
@@ -281,7 +287,7 @@ typeConversionCost subtypes (VString _ n1) (VArray _ elemType n2)
         isCharacterElem (VEnum _ (Just nm)) = T.toLower nm == "character"
         isCharacterElem _ = False
 typeConversionCost subtypes (VArray _ elemType n1) (VString _ n2)
-    | isNothing n2 && isCharType elemType = CostImplicit
+    | isNothing n2 && (isCharType elemType || elemType == VUndefined) = CostImplicit
     | isJust n1 && isJust n2 && namesCompatible subtypes n1 n2 = CostImplicit
     | otherwise = CostIncompatible
 

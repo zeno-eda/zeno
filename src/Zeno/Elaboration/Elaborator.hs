@@ -260,6 +260,21 @@ elaborateRDesignStateWithGenerics
                     [ (T.toLower name, lu)
                     | lu@(L _ (RAST.RConfigurationDecl name _ _ _)) <- runits
                     ]
+            (entityCtxItems, archCtxItems) = collectUnitCtxItems runits
+              where
+                collectUnitCtxItems = go [] Map.empty Map.empty
+                go _ eMap aMap [] = (eMap, aMap)
+                go pending eMap aMap (L _ u : rest) = case u of
+                    RAST.RCtxItem ci -> go (ci : pending) eMap aMap rest
+                    RAST.REntityDecl name _ _ _ _ ->
+                        go [] (Map.insert (T.toLower name) (reverse pending) eMap) aMap rest
+                    RAST.RArchBody an ent _ _ ->
+                        go
+                            []
+                            eMap
+                            (Map.insert (T.toLower ent, T.toLower an) (reverse pending) aMap)
+                            rest
+                    _ -> go [] eMap aMap rest
 
             simToolVal = VArray (map (VEnum . fromEnum) "SIMULATION")
 
@@ -273,6 +288,8 @@ elaborateRDesignStateWithGenerics
                                 , uePackageBodies = rpkgBodies
                                 , ueArchs = rarchs
                                 , ueConfigs = rconfigs
+                                , ueEntityCtxItems = entityCtxItems
+                                , ueArchCtxItems = archCtxItems
                                 , ueUnitFilePaths = unitFilePaths
                                 }
                         )
@@ -650,19 +667,22 @@ elaborateRDesignStateWithGenerics
                             combinedProcessList
                     finalProcs = reverse finalProcsRev
 
--- | Estimate the maximum stack memory needed for a process's subprogram calls.
--- This is a conservative estimate based on analyzing Call instructions.
--- Returns the estimated number of slots needed (params + locals for worst case).
+-- | Estimate the maximum stack memory needed for a process's subprogram calls
+-- by summing frame sizes across the transitive call graph (with cycle
+-- detection via a visited map).
 estimateSubprogramMemory :: ProcessG step frame -> Map.Map Text (SubprogramG step2) -> Int
 estimateSubprogramMemory proc subprogMap =
-    let insts = elems (procInsts proc)
-        calls = [target | Call target _ _ <- insts]
-        callMem target = case target of
-            UserSubprog _ n -> case Map.lookup n subprogMap of
-                Just sub -> subParamCount sub + subLocalCount sub
-                Nothing -> 0
-            NativeIntrinsic _ -> 0
-     in max 1 (sum [callMem c | c <- Set.toList $ Set.fromList calls])
+    max 1 (sum [frameSize sub | sub <- Map.elems reachable])
+  where
+    frameSize sub = subParamCount sub + subLocalCount sub
+    reachable = go Map.empty [target | Call target _ _ <- elems (procInsts proc)]
+    go seen [] = seen
+    go seen (UserSubprog _ n : rest)
+        | Map.member n seen = go seen rest
+        | Just sub <- Map.lookup n subprogMap =
+            let nextCalls = [t | Call t _ _ <- elems (subInsts sub)]
+             in go (Map.insert n sub seen) (nextCalls ++ rest)
+    go seen (_ : rest) = go seen rest
 
 -- | Implements compilation of a subprogram body.
 compileSubprogramImpl
@@ -676,13 +696,34 @@ compileSubprogramImpl
     -> [Located RAST.RSeqStmt]
     -> m IRSubprogram
 compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmts = do
+    callerEnv <- ask
     s <- get
-    let oldNextLocal = esNextLocalMem s
+    let mPtTag = protectedMethodCtx callerEnv s spec
+        -- Compute the rendered name using the same cache key logic as callers
+        -- (Expr.hs and Stmt.hs), so Call instructions and the IR map keys match.
+        mExpected = case spec of
+            AST.FuncSpec _ _ _ _ (Just _) _ -> mExpectedRetType
+            _ -> Nothing
+        cacheKey =
+            SubprogCacheKey
+                spec
+                actualTypes
+                genericsMap
+                mExpected
+                mPtTag
+                (eePkgCtx callerEnv)
+        renderedName = renderSubprogName cacheKey
+        nextPtCtx = do
+            _ <- mPtTag
+            (activePt, activeVarInfo, activeSpecs) <- eeProtectedCtx callerEnv
+            pure (activePt, activeVarInfo, spec : activeSpecs)
+        oldNextLocal = esNextLocalMem s
         oldEnv = esEnv s
         oldStatic = esStaticEnv s
         oldReturn = esReturnIdx s
         oldReturnType = esReturnType s
         oldObjTypes = esObjTypes s
+        oldAliases = neAliases (nameEnv s)
         oldExpected = esExpectedType s
         oldCache = esExprTypeCache s
         oldInferCache = esInferTypeCache s
@@ -704,6 +745,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
             ( \cs ->
                 cs
                     { csReturnType = Nothing
+                    , csReturnIdx = Nothing
                     , csExpectedType = Nothing
                     , csExprTypeCache = Map.empty
                     , csInferTypeCache = Map.empty
@@ -712,7 +754,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
             . overNameEnv
                 ( \ne ->
                     ne
-                        { neEnv = oldEnv
+                        { neEnv = Map.filter (>= 0) oldEnv
                         , neStaticEnv = Map.union (Map.mapKeys T.toLower genericsMap) oldStatic
                         , neObjTypes = oldObjTypes
                         }
@@ -730,6 +772,8 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
         ( \e ->
             e
                 { eeInSubprog = True
+                , eeInlining = False
+                , eeProtectedCtx = nextPtCtx
                 , eePath = [specName spec]
                 , eeInstPath = [specName spec]
                 }
@@ -759,18 +803,24 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                         return (mapped, remaining)
                 processFormal _ actualsRef = return ([], actualsRef)
 
+                lowerGenerics = Map.mapKeys T.toLower genericsMap
+
                 declareFormal :: (Text, ST.VType, ParamMode, Bool) -> m [ParamInfo]
                 declareFormal (name, vt, mode, isSig) = do
                     actualType <- derefTypeM vt
                     let slots = typeSlotCount actualType
+                        lowerName = T.toLower name
                     idx <- allocMemN slots
                     recordRegMeta idx vt
                     modify' $
                         overNameEnv
                             ( \ne ->
                                 ne
-                                    { neEnv = Map.insert (T.toLower name) idx (neEnv ne)
-                                    , neObjTypes = Map.insert (T.toLower name) vt (neObjTypes ne)
+                                    { neEnv = Map.insert lowerName idx (neEnv ne)
+                                    , neStaticEnv = case Map.lookup lowerName lowerGenerics of
+                                        Just val -> Map.insert lowerName val (neStaticEnv ne)
+                                        Nothing -> Map.delete lowerName (neStaticEnv ne)
+                                    , neObjTypes = Map.insert lowerName vt (neObjTypes ne)
                                     }
                             )
                     return (replicate slots (ParamInfo mode isSig))
@@ -866,6 +916,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                         , neStaticEnv = oldStatic
                         , neObjTypes = oldObjTypes
                         , neTypeEnv = oldTypeEnv
+                        , neAliases = oldAliases
                         }
                 )
             . overIrState
@@ -877,14 +928,6 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                 )
             . setEsNextLocalMem oldNextLocal
     return sub
-    where
-        -- Compute the rendered name using the same cache key logic as callers
-        -- (Expr.hs and Stmt.hs), so Call instructions and the IR map keys match.
-        mExpected = case spec of
-            AST.FuncSpec _ _ _ _ (Just _) _ -> mExpectedRetType
-            _ -> Nothing
-        cacheKey = SubprogCacheKey spec actualTypes genericsMap mExpected
-        renderedName = renderSubprogName cacheKey
 
 -- | Catches elaboration errors and adds location context (file/line/col) if available.
 catchElabLoc :: ElabM a -> ElabM a
@@ -893,16 +936,18 @@ catchElabLoc action = catchError action $ \err -> do
     s <- get
     let loc = eeLoc env
         -- The current file context (eeFilePath) drifts to the *caller's* file
-        -- when elaboration descends into a subprogram body: the body's
-        -- statements update eeLoc to their own source spans but leave
-        -- eeFilePath stale (still the caller's file). Recover the owning
-        -- design unit's file by finding the unit whose span encloses the
-        -- error location, falling back to the (stale) current context.
-        file =
-            fromMaybe (eeFilePath env)
-                $ fmap snd
-                $ find (\(unitSpan, _) -> AST.spanContains unitSpan loc)
-                $ Map.toList (esUnitFilePaths s)
+        -- when elaboration descends into a non-protected subprogram body: the
+        -- body's statements update eeLoc to their own source spans but leave
+        -- eeFilePath stale (still the caller's file). Protected-type method
+        -- inlining explicitly updates eeFilePath to the defining package's file,
+        -- so prefer it there and avoid misattributing overlapping line spans.
+        file
+            | eeInlining env && not (null (eeFilePath env)) = eeFilePath env
+            | otherwise =
+                fromMaybe (eeFilePath env)
+                    $ fmap snd
+                    $ find (\(unitSpan, _) -> AST.spanContains unitSpan loc)
+                    $ Map.toList (esUnitFilePaths s)
         line = slLine (spanStart loc)
         col = slCol (spanStart loc)
         annotatedErr

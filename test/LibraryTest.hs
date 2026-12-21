@@ -77,7 +77,8 @@ runLibraryTests = do
     r10 <- testDirectQualifiedPkgDependency
     r11 <- testMultiUnitFileCycleBreak
     r12 <- testOrderLibrarySegmentsCrossLib
-    return [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12]
+    r13 <- testQualifiedProtectedTypeLookup
+    return [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13]
 
 checkBool :: String -> Bool -> IO Bool
 checkBool name True = putStrLn ("PASS: [" ++ name ++ "]") >> pure True
@@ -448,3 +449,64 @@ testOrderLibrarySegmentsCrossLib = do
             checkBool "orderLibrarySegmentsCrossLib" $
                 libOrder == ["liba", "libb", "work"]
                     && resVal == Just (VInt 42)
+
+testQualifiedProtectedTypeLookup :: IO Bool
+testQualifiedProtectedTypeLookup = do
+    uGen <-
+        mustParse
+            "sb_gen.vhd"
+            "package sb_gen_pkg is\n\
+            \  generic (type item_t);\n\
+            \  type sb_ptype is protected\n\
+            \    procedure push(x : item_t);\n\
+            \    impure function pop return item_t;\n\
+            \  end protected;\n\
+            \end package;\n\
+            \package body sb_gen_pkg is\n\
+            \  type sb_ptype is protected body\n\
+            \    variable v : item_t;\n\
+            \    procedure push(x : item_t) is begin v := x; end procedure;\n\
+            \    impure function pop return item_t is begin return v; end function;\n\
+            \  end protected body;\n\
+            \end package body;"
+    uInst <-
+        mustParse
+            "sb_int.vhd"
+            "package sb_int_pkg is new work.sb_gen_pkg\n\
+            \  generic map (item_t => integer);"
+    uTb <-
+        mustParse
+            "tb.vhd"
+            "library libpt;\n\
+            \entity qual_pt_tb is end entity;\n\
+            \architecture sim of qual_pt_tb is\n\
+            \  signal out_v : integer := 0;\n\
+            \begin\n\
+            \  process\n\
+            \    variable sb : libpt.sb_int_pkg.sb_ptype;\n\
+            \  begin\n\
+            \    sb.push(42);\n\
+            \    out_v <= sb.pop;\n\
+            \    wait;\n\
+            \  end process;\n\
+            \end architecture;"
+    let orderedSegs = orderLibrarySegments [("libpt", [uGen, uInst]), ("work", [uTb])]
+    case analyzeMultiLibraryDesign orderedSegs defaultSymbolTable of
+        Left (_, _, err) -> do
+            putStrLn $ "FAIL: [qualifiedProtectedTypeLookup] " ++ show err
+            pure False
+        Right analyzed -> do
+            let ed = elaborate True TraceAll (Just "qual_pt_tb") analyzed
+            lowered <- buildLoweredDesignIO ed
+            mem <-
+                newMemoryPoolWithVecs
+                    (0, fromIntegral (ldStaticMemSize lowered + 1000))
+                    (ldVecLayout lowered)
+            initMemoryPoolVecs mem (ldInitVecValues lowered)
+            simState0 <- compileSimStateFromLowered lowered
+            simState1 <- initAMSStateFromLowered mem lowered simState0
+            _finalState <- runSimulation mem 1000 (simState1{simTracing = False})
+            resVal <- case findSourceRegisterLowered lowered "qual_pt_tb.out_v" of
+                Just idx -> Just <$> readMemPool mem idx
+                Nothing -> pure Nothing
+            checkBool "qualifiedProtectedTypeLookup" (resVal == Just (VInt 42))

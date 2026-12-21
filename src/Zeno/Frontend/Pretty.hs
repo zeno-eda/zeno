@@ -307,7 +307,7 @@ instance Pretty InterfaceDecl where
                 "nature " <> T.pack (show nature)
             formatExpr (Just e) = " := " <> pretty e
             formatExpr Nothing = ""
-    pretty (ITypeDecl ident) = "type " <> ident
+    pretty (ITypeDecl ident _) = "type " <> ident
     pretty (ISubprogDecl spec _) = pretty spec
     pretty (IPkgDecl ident pkgName _) = "package " <> ident <> " is new " <> pretty pkgName
 

@@ -435,10 +435,12 @@ instance Analyze DesignUnit where
             Just pkgSym -> do
                 let mScope = symScope pkgSym
                     inheritedLibs = Map.findWithDefault Set.empty (T.toLower name) (stUnitLibs st)
+                    savedProtBodies = stProtectedBodies st
                 modify' $ \s -> s{stVisibleLibs = Set.union (stVisibleLibs s) inheritedLibs}
                 withParentAndCheckedScope mScope $ do
                     inContext CtxPackageBody $ mapM_ analyze decls
                     forM_ mScope $ \sc -> checkPackageBodyCompliance name sc decls
+                modify' $ \s -> s{stProtectedBodies = savedProtBodies}
                 resetVisibleLibs
         where
             isPkg s = case symKind s of

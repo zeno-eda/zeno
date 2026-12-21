@@ -186,6 +186,7 @@ lookupSubprog (NativeIntrinsic _) _ = Nothing
 getNativeOuts :: CallTarget -> [MemIndex] -> [MemIndex]
 getNativeOuts target actuals =
     case target of
+        NativeIntrinsic IntrinUniform -> take 3 actuals
         NativeIntrinsic (IntrinTextio tio) -> case tio of
             TioReadLine | (_ : lReg : _) <- actuals -> [lReg]
             TioRead _ _ | (_ : _ : _) <- actuals -> take 3 actuals
@@ -206,6 +207,7 @@ getNativeOuts target actuals =
 getNativeIns :: CallTarget -> [MemIndex] -> [MemIndex]
 getNativeIns target actuals =
     case target of
+        NativeIntrinsic IntrinUniform -> take 2 actuals
         NativeIntrinsic (IntrinTextio tio) -> case tio of
             TioReadLine | (fReg : lReg : _) <- actuals -> [fReg, lReg]
             TioRead _ _ | (lReg : _ : _) <- actuals -> [lReg]
@@ -227,6 +229,7 @@ renameNativeDefs :: CallTarget -> [MemIndex] -> Map.Map MemIndex MemIndex -> [Me
 renameNativeDefs target actuals defMap =
     let rep x = Map.findWithDefault x x defMap
         outIndices = case target of
+            NativeIntrinsic IntrinUniform -> [0, 1, 2]
             NativeIntrinsic (IntrinTextio tio) -> case tio of
                 TioReadLine -> [1]
                 TioRead _ _ -> if length actuals >= 3 then [0, 1, 2] else [0, 1]

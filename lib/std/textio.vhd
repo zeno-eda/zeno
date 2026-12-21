@@ -33,6 +33,7 @@ package textio is
     procedure write(l : inout line; value : in real; justified : in side := right; field : in width := 0; digits : in natural := 0);
     procedure write(l : inout line; value : in time; justified : in side := right; field : in width := 0; unit : in time := 1 ns);
     procedure write(l : inout line; value : in string; justified : in side := right; field : in width := 0);
+    procedure write(file f : text; value : in string);
     procedure swrite(l : inout line; value : in string; justified : in side := right; field : in width := 0);
     function justify(value : string; justified : side := right; field : width := 0) return string;
     procedure write(l : inout line; value : in bit_vector; justified : in side := right; field : in width := 0);
@@ -84,6 +85,7 @@ package body textio is
     procedure write(l : inout line; value : in real; justified : in side := right; field : in width := 0; digits : in natural := 0) is begin end;
     procedure write(l : inout line; value : in time; justified : in side := right; field : in width := 0; unit : in time := 1 ns) is begin end;
     procedure write(l : inout line; value : in string; justified : in side := right; field : in width := 0) is begin end;
+    procedure write(file f : text; value : in string) is variable buf : line; begin buf := new string'(value); writeline(f, buf); end;
     procedure swrite(l : inout line; value : in string; justified : in side := right; field : in width := 0) is begin end;
     function justify(value : string; justified : side := right; field : width := 0) return string is variable res : string(1 to field) := (others => ' '); begin if field <= value'length then return value; elsif justified = left then res(1 to value'length) := value; return res; else res(field - value'length + 1 to field) := value; return res; end if; end;
     procedure write(l : inout line; value : in bit_vector; justified : in side := right; field : in width := 0) is begin end;

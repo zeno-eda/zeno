@@ -22,7 +22,7 @@ where
 
 -- Standard libraries
 import Control.Applicative (empty, many, optional, (<|>))
-import Control.Monad (when)
+import Control.Monad (join, when)
 import Data.List (nub, sort)
 import Data.Maybe (isJust, isNothing)
 -- External libraries
@@ -450,38 +450,49 @@ parseITypeDecl :: Parser InterfaceDecl
 parseITypeDecl = do
     keyword "type"
     name <- identifier
-    _ <-
+    mDef <-
         optional
             ( do
                 keyword "is"
-                _ <-
-                    (keyword "private")
-                        <|> (symbol "<>" <|> try (symbol "(" >> symbol "<>" >> symbol ")"))
-                        <|> try (keyword "range" >> symbol "<>")
-                        <|> try
-                            ( do
-                                keyword "array"
-                                symbol "("
-                                _ <-
-                                    (symbol "<>")
-                                        <|> try (parseName >> keyword "range" >> symbol "<>")
-                                        <|> (parseAnonymousSubtypeInd >> pure ())
-                                symbol ")"
-                                keyword "of"
-                                _ <- parseSubtypeInd
-                                pure ()
-                            )
-                        <|> ( do
-                                kind <-
-                                    (keyword "access" >> pure "access")
-                                        <|> (keyword "file" >> pure "file")
-                                _ <- when (kind == "file") (keyword "of" >> pure ())
-                                _ <- parseSubtypeInd
-                                pure ()
-                            )
-                pure ()
+                (keyword "private" >> pure Nothing)
+                    <|> ( (symbol "<>" <|> try (symbol "(" >> symbol "<>" >> symbol ")"))
+                            >> pure Nothing
+                        )
+                    <|> try (keyword "range" >> symbol "<>" >> pure Nothing)
+                    <|> try
+                        ( do
+                            keyword "array"
+                            symbol "("
+                            idx <-
+                                (symbol "<>" >> pure (IndexUnconstrained (NSimple "<>")))
+                                    <|> try
+                                        ( do
+                                            n <- parseName
+                                            keyword "range"
+                                            symbol "<>"
+                                            pure (IndexUnconstrained n)
+                                        )
+                                    <|> ( parseAnonymousSubtypeInd
+                                            >> pure (IndexUnconstrained (NSimple "<>"))
+                                        )
+                            symbol ")"
+                            keyword "of"
+                            elemSub <- parseSubtypeInd
+                            pure (Just (TArray [idx] elemSub))
+                        )
+                    <|> ( do
+                            kind <-
+                                (keyword "access" >> pure "access")
+                                    <|> (keyword "file" >> pure "file")
+                            when (kind == "file") (keyword "of" >> pure ())
+                            sub <- parseSubtypeInd
+                            pure $
+                                if kind == "access"
+                                    then Just (TAccess sub)
+                                    else Nothing
+                        )
             )
-    pure $ ITypeDecl name
+    pure $ ITypeDecl name (join mDef)
 
 -- | Parses an interface subprogram declaration.
 parseISubprogDecl :: Parser InterfaceDecl

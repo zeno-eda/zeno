@@ -171,11 +171,11 @@ inlineWaitHelper waitSubs initMem initCid subprogMap tagsAndInsts =
                         | abs idx <= numLocals = newLocalsStart + (abs idx - 1)
                         | otherwise = idx
 
-                    retCount = max 1 (subReturnCount sub)
+                    retCount = subReturnCount sub
                     retBase = subReturnIdx sub
 
                     finalRemap idx
-                        | idx <= retBase && idx > retBase - retCount && idx < 0 =
+                        | retCount > 0 && idx <= retBase && idx > retBase - retCount && idx < 0 =
                             retDest + (retBase - idx)
                         | otherwise = remap idx
 

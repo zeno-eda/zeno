@@ -31,7 +31,9 @@ module Zeno.Elaboration.Utils
     , extractFormalInfo
 
       -- * Name and Alias Handling
+    , emitWithAccessDirection
     , nameToIdent
+    , normalizeAccessIndex
     , specName
     , designatorToIdent
     , stripNameAnnot
@@ -60,6 +62,7 @@ module Zeno.Elaboration.Utils
 
       -- * Protected Types & Instances
     , getProtectedTypeName
+    , protectedMethodCtx
     , elabProtectedTypeCall
     , resolveInstanceKey
 
@@ -144,7 +147,8 @@ import Prelude hiding (mapM, mapM_)
 
 -- Zeno Modules
 import Zeno.Elaboration.IR
-    ( BinOpKind (..)
+    ( ArrayAttrKind (..)
+    , BinOpKind (..)
     , CallTarget (..)
     , ForeignAbi (..)
     , ForeignArgSpec (..)
@@ -182,6 +186,7 @@ import Zeno.Elaboration.Types
     , NameEnvState (..)
     , NatureDescriptor (..)
     , PkgInstance (..)
+    , ResolvedSubprogDef (..)
     , SubprogCacheKey (..)
     , allocMem
     , allocMemN
@@ -197,17 +202,23 @@ import Zeno.Elaboration.Types
     , esObjTypes
     , esPackages
     , esPkgInsts
+    , ProtectedLocalEnv (..)
     , esProtectedBodies
+    , esProtectedEnvs
     , esProtectedInstances
     , esProtectedSubprogs
     , esResolutionsMap
     , esReturnIdx
+    , esReturnType
     , esStaticEnv
     , esSubprogDefs
     , esSubprogEnv
     , esSubprogIR
     , esSubprogResolveCache
+    , esSubtypes
     , esTypeEnv
+    , esUnitFilePaths
+    , gatherInstrs
     , overCacheState
     , overNameEnv
     , setEsEnv
@@ -216,6 +227,7 @@ import Zeno.Elaboration.Types
     , setEsProtectedBodies
     , setEsProtectedSubprogs
     , setEsReturnIdx
+    , setEsReturnType
     , setEsStaticEnv
     , setEsSubprogDefs
     , setEsSubprogEnv
@@ -325,6 +337,23 @@ getProtectedTypeName s (ST.VIncomplete typeName) =
             Nothing -> Nothing
 getProtectedTypeName _ _ = Nothing
 
+-- | If @spec@ is a method of the active protected-type context in @env@,
+-- return @(lowerTypeName, varSlotIndices)@ to isolate compiled sibling
+-- subprograms per protected-type instance.
+protectedMethodCtx
+    :: ElabEnv
+    -> ElabState
+    -> AST.SubprogSpec
+    -> Maybe (AST.Ident, [MemIndex])
+protectedMethodCtx env s spec = do
+    (activePt, activeVarInfo, _) <- eeProtectedCtx env
+    let lowerPt = T.toLower activePt
+        ptMap = Map.findWithDefault Map.empty lowerPt (esProtectedSubprogs s)
+        defs = Map.findWithDefault [] (T.toLower (specName spec)) ptMap
+    if any ((== spec) . rsdSpec) defs
+        then Just (lowerPt, map fst (Map.elems activeVarInfo))
+        else Nothing
+
 -- | Shared protected-type method-call logic for both 'Expr.hs' and 'Stmt.hs'.
 -- Checks whether the subprogram name resolves to a protected type method
 -- (excluding \"mirror\" types, which are handled as reflection calls).
@@ -347,44 +376,80 @@ elabProtectedTypeCall
     -> [AST.Located RAST.RSeqStmt]
     -> m (Maybe (Maybe MemIndex))
 elabProtectedTypeCall s subprogName spec gActuals pActuals rdecls rstmts = do
-    let cleanSubprogName = stripNameAnnotRec subprogName
-    -- Check if the call targets a protected type method.
-    isProtected <- case cleanSubprogName of
+    let unwrapCall (AST.NIndexed inner _) = unwrapCall (stripNameAnnotRec inner)
+        unwrapCall other = other
+        cleanSubprogName = unwrapCall (stripNameAnnotRec subprogName)
+    curEnv <- ask
+    -- Check if the call targets a protected type method (qualified obj.method
+    -- or an unqualified sibling call inside an active protected method body).
+    mPtCtx <- case cleanSubprogName of
         AST.NSelected prefix _ -> do
             resPt <- speculate (resolveExprType (RAST.untypedRExpr (RAST.RName prefix)))
             case resPt of
                 Right vt -> do
                     actualType <- derefTypeM vt
-                    return $
-                        maybe
-                            False
-                            (\tn -> not ("mirror" `T.isInfixOf` T.toLower tn))
-                            (getProtectedTypeName s actualType)
-                _ -> return False
-        _ -> return False
+                    case getProtectedTypeName s actualType of
+                        Just tn | not ("mirror" `T.isInfixOf` T.toLower tn) -> do
+                            mKey <- resolveInstanceKey prefix
+                            s' <- get
+                            let vInfo =
+                                    maybe
+                                        Map.empty
+                                        ( \key ->
+                                            Map.findWithDefault
+                                                Map.empty
+                                                key
+                                                (esProtectedInstances s')
+                                        )
+                                        mKey
+                            pPath <- resolveHierarchicalName prefix
+                            pInstPath <- resolveHierarchicalInstanceName prefix
+                            return (Just (tn, vInfo, pPath, pInstPath, [spec]))
+                        _ -> return Nothing
+                _ -> return Nothing
+        AST.NSimple fn
+            | Just (activePt, activeVarInfo, activeSpecs) <- eeProtectedCtx curEnv
+            , -- Only inline unqualified sibling calls when the instance holds
+              -- stack-local (negative) slots; compiling them as separate
+              -- subprograms resets esNextLocalMem to -1 and collides with them.
+              any ((< 0) . fst) (Map.elems activeVarInfo)
+            , not (spec `elem` activeSpecs)
+            , let ptMap =
+                    Map.findWithDefault Map.empty (T.toLower activePt) (esProtectedSubprogs s)
+            , Map.member (T.toLower fn) ptMap ->
+                return
+                    ( Just
+                        ( activePt
+                        , activeVarInfo
+                        , eePath curEnv
+                        , eeInstPath curEnv
+                        , spec : activeSpecs
+                        )
+                    )
+        _ -> return Nothing
 
-    if not isProtected
-        then return Nothing
-        else do
-            -- Look up the protected type instance's variable info.
-            varInfo <- case cleanSubprogName of
-                AST.NSelected prefix _ -> do
-                    mKey <- resolveInstanceKey prefix
-                    s' <- get
-                    return $
-                        maybe
-                            Map.empty
-                            (\key -> Map.findWithDefault Map.empty key (esProtectedInstances s'))
-                            mKey
-                _ -> return Map.empty
-
-            -- Resolve hierarchical paths for the prefix.
-            prefixPath <- case cleanSubprogName of
-                AST.NSelected prefix _ -> resolveHierarchicalName prefix
-                _ -> return []
-            prefixInstPath <- case cleanSubprogName of
-                AST.NSelected prefix _ -> resolveHierarchicalInstanceName prefix
-                _ -> return []
+    case mPtCtx of
+        Nothing -> return Nothing
+        Just (ptName, varInfo, prefixPath, prefixInstPath, activeSpecs) -> do
+            let ptSubprogs =
+                    Map.findWithDefault Map.empty (T.toLower ptName) (esProtectedSubprogs s)
+                mPtLocalEnv = Map.lookup (T.toLower ptName) (esProtectedEnvs s)
+                mMethodPkg =
+                    listToMaybe
+                        [ pkg
+                        | defs <- Map.elems ptSubprogs
+                        , d <- defs
+                        , rsdSpec d == spec
+                        , Just pkg <- [rsdPackage d]
+                        ]
+                mMethodFile = do
+                    pkg <- mMethodPkg
+                    AST.L unitLoc _ <- Map.lookup (T.toLower pkg) (esPackages s)
+                    Map.lookup unitLoc (esUnitFilePaths s)
+                mMethodLoc = case (rdecls, rstmts) of
+                    (AST.L l _ : _, _) -> Just l
+                    (_, AST.L l _ : _) -> Just l
+                    _ -> Nothing
 
             -- Extract formals and return-value name from the spec.
             let isFunc = case spec of
@@ -398,7 +463,10 @@ elabProtectedTypeCall s subprogName spec gActuals pActuals rdecls rstmts = do
                 oldSubEnv = esSubprogEnv s
                 oldSubDefs = esSubprogDefs s
                 oldReturn = esReturnIdx s
+                oldReturnType = esReturnType s
                 oldObjTypes = esObjTypes s
+                oldSubtypes = esSubtypes s
+                oldAliases = esAliases s
                 gFormals = case spec of
                     AST.ProcSpec _ (Just gs) _ -> gs
                     AST.FuncSpec _ _ (Just gs) _ _ _ -> gs
@@ -406,61 +474,119 @@ elabProtectedTypeCall s subprogName spec gActuals pActuals rdecls rstmts = do
                 pFormals = case spec of
                     AST.ProcSpec _ _ ps -> ps
                     AST.FuncSpec _ _ _ ps _ _ -> ps
-                mRv = case spec of
-                    AST.FuncSpec _ _ _ _ rvName _ -> rvName
-                    _ -> Nothing
 
             -- For functions, allocate a return-value slot.
             mRetIdx <- if isFunc then Just <$> allocMem else return Nothing
 
-            local (\e -> e{eePath = prefixPath, eeInstPath = prefixInstPath, eeInlining = True}) $ do
-                -- Merge the protected type's variables into the environment.
+            local
+                ( \e ->
+                    e
+                        { eePath = prefixPath
+                        , eeInstPath = prefixInstPath
+                        , eeInlining = True
+                        , eeProtectedCtx = Just (ptName, varInfo, activeSpecs)
+                        , eeFilePath = fromMaybe (eeFilePath e) mMethodFile
+                        , eeLoc = fromMaybe (eeLoc e) mMethodLoc
+                        }
+                )
+                $ do
+                -- Merge the protected type's variables, local declarations, and sibling methods.
                 modify' $ \s' ->
-                    overNameEnv
-                        ( \ne ->
-                            ne
-                                { neEnv = Map.union varMap (esEnv s')
-                                , neObjTypes = Map.union varTypeMap (esObjTypes s')
-                                }
-                        )
-                        (setEsReturnIdx (maybe (esReturnIdx s') Just mRetIdx) s')
+                    let mergeLocal ne = case mPtLocalEnv of
+                            Nothing -> ne
+                            Just ple ->
+                                ne
+                                    { neTypeEnv = Map.union (pleTypeEnv ple) (neTypeEnv ne)
+                                    , neStaticEnv = Map.union (pleStaticEnv ple) (neStaticEnv ne)
+                                    , neObjTypes = Map.union (pleObjTypes ple) (neObjTypes ne)
+                                    , neSubtypes = Map.union (pleSubtypes ple) (neSubtypes ne)
+                                    , neSubprogEnv =
+                                        Map.union (pleSubprogEnv ple) (neSubprogEnv ne)
+                                    , neAliases = Map.union (pleAliases ple) (neAliases ne)
+                                    }
+                     in overNameEnv
+                            ( \ne ->
+                                mergeLocal $
+                                    ne
+                                        { neEnv = Map.union varMap (esEnv s')
+                                        , neObjTypes = Map.union varTypeMap (esObjTypes s')
+                                        , neSubprogDefs =
+                                            Map.unionWith (++) ptSubprogs (esSubprogDefs s')
+                                        }
+                            )
+                            (setEsReturnIdx (maybe (esReturnIdx s') Just mRetIdx) s')
                 applyGenericMapR gFormals gActuals
                 applyGenericMapWithEnvR oldEnv pFormals pActuals
-                -- For functions, register the return-value name in the type environment.
-                case mRv of
-                    Just rvName -> do
-                        retTypeInd <- case spec of
-                            AST.FuncSpec _ _ _ _ _ rt -> return rt
-                            _ ->
-                                throwError
-                                    "Internal error: subprogram spec is not a function but return value name was expected"
+                -- For functions, register the return-value name and return type.
+                case spec of
+                    AST.FuncSpec _ _ _ _ mRvName retTypeInd -> do
                         fallbackType <- elabSubtypeInd retTypeInd
                         let resolvedRvType = fromMaybe fallbackType (esExpectedType s)
                         modify' $ \s' ->
-                            setEsTypeEnv
-                                (Map.insert (T.toLower rvName) resolvedRvType (esTypeEnv s'))
-                                s'
-                    Nothing -> return ()
-                mapM_ elabRDecl rdecls
-                mapM_ elabRSeqStmt rstmts
+                            setEsReturnType (Just fallbackType) $
+                                case mRvName of
+                                    Just rvName ->
+                                        setEsTypeEnv
+                                            (Map.insert (T.toLower rvName) resolvedRvType (esTypeEnv s'))
+                                            s'
+                                    Nothing -> s'
+                    _ -> modify' (setEsReturnType Nothing)
+                ((), bodyInsts) <- gatherInstrs $ withExpectedType Nothing $ do
+                    mapM_ elabRDecl rdecls
+                    mapM_ elabRSeqStmt rstmts
+                let bodyLen = length bodyInsts
+                    rewriteRet (i, Return) = Jump (bodyLen - i)
+                    rewriteRet (_, instr) = instr
+                mapM_ (emit . rewriteRet) (zip [0 ..] bodyInsts)
+                -- Write back out/inout variable formals to simple caller variables.
+                methodEnv <- gets esEnv
+                methodObjTypes <- gets esObjTypes
+                formalInfos <- concat <$> mapM extractFormalInfo pFormals
+                let formalTriples =
+                        [ case f of
+                            FormalObj n _ _ mD -> (n, ST.VUndefined, mD)
+                            FormalType n -> (n, ST.VUndefined, Nothing)
+                            FormalSubprog n _ -> (n, ST.VUndefined, Nothing)
+                            FormalPkg n _ _ -> (n, ST.VUndefined, Nothing)
+                        | f <- formalInfos
+                        ]
+                mBoundOut <- bindActualsR True formalTriples pActuals
+                forM_ (maybe [] (zip formalInfos) mBoundOut) $ \case
+                    (FormalObj fName _ (Just mode) _, actExpr)
+                        | mode == AST.ModeOut || mode == AST.ModeInOut
+                        , RAST.RName actName <- RAST.rExprDesc actExpr
+                        , AST.NSimple actIdent <- stripNameAnnotRec actName
+                        , Just srcIdx <- Map.lookup (T.toLower fName) methodEnv
+                        , Just dstIdx <- Map.lookup (T.toLower actIdent) oldEnv
+                        , srcIdx /= dstIdx -> do
+                            slots <- case Map.lookup (T.toLower fName) methodObjTypes of
+                                Just vt -> typeSlotCount <$> derefTypeM vt
+                                Nothing -> pure 1
+                            if slots == 1
+                                then emit (Zeno.Elaboration.IR.Move srcIdx dstIdx)
+                                else emit (Zeno.Elaboration.IR.CopyMem srcIdx dstIdx slots)
+                    _ -> pure ()
 
             -- Restore the original elaboration state.
             modify' $ \s' ->
-                setEsReturnIdx
-                    oldReturn
-                    ( overNameEnv
-                        ( \ne ->
-                            ne
-                                { neStaticEnv = oldStatic
-                                , neTypeEnv = oldType
-                                , neSubprogEnv = oldSubEnv
-                                , neSubprogDefs = oldSubDefs
-                                , neEnv = oldEnv
-                                , neObjTypes = oldObjTypes
-                                }
+                setEsReturnType oldReturnType $
+                    setEsReturnIdx
+                        oldReturn
+                        ( overNameEnv
+                            ( \ne ->
+                                ne
+                                    { neStaticEnv = oldStatic
+                                    , neTypeEnv = oldType
+                                    , neSubprogEnv = oldSubEnv
+                                    , neSubprogDefs = oldSubDefs
+                                    , neEnv = oldEnv
+                                    , neObjTypes = oldObjTypes
+                                    , neSubtypes = oldSubtypes
+                                    , neAliases = oldAliases
+                                    }
+                            )
+                            s'
                         )
-                        s'
-                    )
 
             return (Just mRetIdx)
 
@@ -521,7 +647,9 @@ ensurePackageElaborated name = do
 -- | Execute an action within the context of a specific package instance.
 withPackageContext :: MonadElaborate m => AST.Name -> m a -> m a
 withPackageContext name action = do
-    let pkgPrefix = case stripNameAnnotRec (stripLibraryPrefix name) of
+    let unwrapCall (AST.NIndexed inner _) = unwrapCall (stripNameAnnotRec inner)
+        unwrapCall other = other
+        pkgPrefix = case unwrapCall (stripNameAnnotRec (stripLibraryPrefix name)) of
             AST.NSelected prefix _ -> Just (T.toLower (nameToIdent prefix))
             _ -> Nothing
     case pkgPrefix of
@@ -529,7 +657,8 @@ withPackageContext name action = do
             s <- get
             case Map.lookup pkg (esPkgInsts s) of
                 Just inst -> do
-                    let oldType = esTypeEnv s
+                    let oldEnv = esEnv s
+                        oldType = esTypeEnv s
                         oldStatic = esStaticEnv s
                         oldSubprog = esSubprogDefs s
                         oldObjTypes = esObjTypes s
@@ -537,7 +666,8 @@ withPackageContext name action = do
                         ( overNameEnv
                             ( \ne ->
                                 ne
-                                    { neTypeEnv = Map.union (piTypeEnv inst) (esTypeEnv s')
+                                    { neEnv = Map.union (piEnv inst) (esEnv s')
+                                    , neTypeEnv = Map.union (piTypeEnv inst) (esTypeEnv s')
                                     , neStaticEnv = Map.union (piStaticEnv inst) (esStaticEnv s')
                                     , neSubprogDefs =
                                         Map.union (piSubprogDefs inst) (esSubprogDefs s')
@@ -547,13 +677,14 @@ withPackageContext name action = do
                             s'
                         )
                     res <-
-                        action
+                        local (\e -> e{eePkgCtx = Just pkg}) action
                             `catchError` ( \err -> do
                                             modify' $ \s' ->
                                                 ( overNameEnv
                                                     ( \ne ->
                                                         ne
-                                                            { neTypeEnv = oldType
+                                                            { neEnv = oldEnv
+                                                            , neTypeEnv = oldType
                                                             , neStaticEnv = oldStatic
                                                             , neSubprogDefs = oldSubprog
                                                             , neObjTypes = oldObjTypes
@@ -567,7 +698,8 @@ withPackageContext name action = do
                         ( overNameEnv
                             ( \ne ->
                                 ne
-                                    { neTypeEnv = oldType
+                                    { neEnv = oldEnv
+                                    , neTypeEnv = oldType
                                     , neStaticEnv = oldStatic
                                     , neSubprogDefs = oldSubprog
                                     , neObjTypes = oldObjTypes
@@ -620,6 +752,11 @@ extractRecordLeafValues (ST.VRecord fields _) (VMirrorVal m) =
     concat
         [ extractRecordLeafValues fType (Map.findWithDefault VNull (T.toLower fName) m)
         | (fName, fType) <- fields
+        ]
+extractRecordLeafValues (ST.VRecord fields _) (VArray xs) =
+    concat
+        [ extractRecordLeafValues fType v
+        | ((_, fType), v) <- zip fields (xs ++ repeat VNull)
         ]
 extractRecordLeafValues vt@(ST.VRecord _ _) _ =
     replicate (typeSlotCount vt) VNull
@@ -924,6 +1061,33 @@ resolveElabType name =
             | T.toLower attr == "subtype" ->
                 lookupParentOrResolve (T.toLower (nameToIdent prefix)) prefix
         AST.NAttr prefix attr Nothing
+            | T.toLower attr == "base" ->
+                resolveElabType prefix >>= derefTypeM
+        AST.NAttr prefix attr Nothing
+            | T.toLower attr == "element" -> do
+                pt <- resolveElabType prefix >>= derefTypeM
+                case pt of
+                    ST.VArray _ elTy _ -> derefTypeM elTy
+                    ST.VString _ _ -> do
+                        s <- get
+                        return $
+                            fromMaybe
+                                (ST.VEnum [] (Just "character"))
+                                (Map.lookup "character" (esTypeEnv s))
+                    _ -> return ST.VUndefined
+        AST.NAttr prefix attr Nothing
+            | T.toLower attr == "designated_subtype" -> do
+                pt <- resolveElabType prefix >>= derefTypeM
+                case pt of
+                    ST.VAccess targetTy _ -> derefTypeM targetTy
+                    _ -> return ST.VUndefined
+        AST.NAttr prefix attr Nothing
+            | T.toLower attr == "index" -> do
+                pt <- resolveElabType prefix >>= derefTypeM
+                case pt of
+                    ST.VArray _ _ _ -> return (ST.VInteger Nothing (Just "integer"))
+                    _ -> return ST.VUndefined
+        AST.NAttr prefix attr Nothing
             | T.toLower attr `elem` ["across", "through"] -> do
                 s <- get
                 let natKey = T.toLower (nameToIdent prefix)
@@ -1039,10 +1203,15 @@ applyGenericMapWithEnvR outerEnv formals actuals = do
                             modify' $ \s ->
                                 setEsTypeEnv (Map.insert (T.toLower n) vt (esTypeEnv s)) s
                         _ -> throwError "Generic type actual must be a name"
-                    FormalSubprog n _ -> case RAST.rExprDesc re of
-                        RAST.RName name -> do
-                            let actualName = T.toLower $ nameToIdent name
-                            let mPkg = case stripNameAnnotRec name of
+                    FormalSubprog n fSpec -> case RAST.rExprDesc re of
+                        RAST.RName name -> bindFormalSubprog n fSpec name
+                        RAST.RLit (AST.LString op) ->
+                            bindFormalSubprog n fSpec (AST.NSimple op)
+                        _ -> throwError "Generic subprogram actual must be a name"
+                      where
+                        bindFormalSubprog formalName formalSpec actualSubName = do
+                            let actualName = T.toLower $ nameToIdent actualSubName
+                            let mPkg = case stripNameAnnotRec actualSubName of
                                     AST.NSelected prefix _ -> Just (T.toLower (nameToIdent prefix))
                                     _ -> Nothing
                             case mPkg of
@@ -1054,19 +1223,96 @@ applyGenericMapWithEnvR outerEnv formals actuals = do
                                         Just inst -> piSubprogDefs inst
                                         Nothing -> esSubprogDefs s
                                     Nothing -> esSubprogDefs s
-                            case Map.lookup actualName defsMap of
-                                Just defs -> modify' $ \s' ->
-                                    ( setEsSubprogDefs
-                                        (Map.insert (T.toLower n) defs (esSubprogDefs s'))
+                                baseDefs = Map.findWithDefault [] actualName defsMap
+                            mSynth <- synthesizeBuiltinBinOpDef formalSpec actualName baseDefs
+                            let finalDefs = baseDefs ++ maybe [] (: []) mSynth
+                            unless (null finalDefs) $
+                                modify' $ \s' ->
+                                    setEsSubprogDefs
+                                        (Map.insert (T.toLower formalName) finalDefs (esSubprogDefs s'))
                                         s'
-                                    )
-                                Nothing -> return ()
-                            modify' $ \s' ->
-                                ( setEsSubprogEnv
-                                    (Map.insert (T.toLower n) actualName (esSubprogEnv s'))
-                                    s'
-                                )
-                        _ -> throwError "Generic subprogram actual must be a name"
+                            unless (isJust mSynth) $
+                                modify' $ \s' ->
+                                    setEsSubprogEnv
+                                        (Map.insert (T.toLower formalName) actualName (esSubprogEnv s'))
+                                        s'
+                        synthesizeBuiltinBinOpDef formalSpec opName existingDefs =
+                            case (formalSpec, stringToBuiltinBinOp opName) of
+                                (AST.FuncSpec _ _ _ pFormals _ retTypeInd, Just binOp) -> do
+                                    let flattenFormals (AST.L _ (AST.IObjDecl _ ids (AST.IntfMode _ sub) mDef)) =
+                                            return [(nm, sub, mDef) | nm <- ids]
+                                        flattenFormals _ = return []
+                                    params <- concat <$> mapM flattenFormals pFormals
+                                    case params of
+                                        [(n1, sub1, d1), (n2, sub2, d2)] -> do
+                                            t1 <- elabSubtypeInd sub1
+                                            t2 <- elabSubtypeInd sub2
+                                            tRet <- elabSubtypeInd retTypeInd
+                                            let hasMatch d =
+                                                    [ft | (_, ft, _) <- rsdFormals d] == [t1, t2]
+                                            if any hasMatch existingDefs
+                                                then return Nothing
+                                                else do
+                                                    let sp = AST.SrcSpan (AST.SrcLoc 0 0) (AST.SrcLoc 0 0)
+                                                        body =
+                                                            [ AST.L
+                                                                sp
+                                                                ( RAST.RSeqStmt
+                                                                    ( RAST.RReturnStmt
+                                                                        Nothing
+                                                                        ( Just
+                                                                            ( RAST.untypedRExpr
+                                                                                ( RAST.RBinary
+                                                                                    binOp
+                                                                                    (RAST.untypedRExpr (RAST.RName (AST.NSimple n1)))
+                                                                                    (RAST.untypedRExpr (RAST.RName (AST.NSimple n2)))
+                                                                                )
+                                                                            )
+                                                                        )
+                                                                    )
+                                                                )
+                                                            ]
+                                                    return $
+                                                        Just
+                                                            ResolvedSubprogDef
+                                                                { rsdSpec = formalSpec
+                                                                , rsdFormals = [(n1, t1, d1), (n2, t2, d2)]
+                                                                , rsdRetType = Just tRet
+                                                                , rsdRDecls = []
+                                                                , rsdRStmts = body
+                                                                , rsdForeign = Nothing
+                                                                , rsdPackage = Nothing
+                                                                }
+                                        _ -> return Nothing
+                                _ -> return Nothing
+                        stringToBuiltinBinOp op = case op of
+                            "=" -> Just AST.EqOp
+                            "/=" -> Just AST.Neq
+                            "<" -> Just AST.Lt
+                            "<=" -> Just AST.Le
+                            ">" -> Just AST.Gt
+                            ">=" -> Just AST.Ge
+                            "?=" -> Just AST.MatchEq
+                            "?/=" -> Just AST.MatchNeq
+                            "?<" -> Just AST.MatchLt
+                            "?<=" -> Just AST.MatchLe
+                            "?>" -> Just AST.MatchGt
+                            "?>=" -> Just AST.MatchGe
+                            "+" -> Just AST.Add
+                            "-" -> Just AST.Sub
+                            "*" -> Just AST.Mul
+                            "/" -> Just AST.Div
+                            "mod" -> Just AST.Mod
+                            "rem" -> Just AST.Rem
+                            "**" -> Just AST.Pow
+                            "&" -> Just AST.Concat
+                            "and" -> Just AST.And
+                            "or" -> Just AST.Or
+                            "nand" -> Just AST.Nand
+                            "nor" -> Just AST.Nor
+                            "xor" -> Just AST.Xor
+                            "xnor" -> Just AST.Xnor
+                            _ -> Nothing
                     FormalPkg n pkgName _ -> case RAST.rExprDesc re of
                         RAST.RName name -> do
                             s <- get
@@ -1203,22 +1449,24 @@ elabParamWithEnv outerEnv fName fType act = do
     (val, s') <- tryEvalStatic act s
     case val of
         Just v ->
-            put
-                ( overNameEnv
-                    ( \ne ->
-                        ne
-                            { neStaticEnv = Map.insert (T.toLower fName) v (esStaticEnv s')
-                            , neObjTypes =
-                                Map.insert (T.toLower fName) effectiveType (esObjTypes s')
-                            }
+            let lowerName = T.toLower fName
+             in put
+                    ( overNameEnv
+                        ( \ne ->
+                            ne
+                                { neEnv = Map.delete lowerName (esEnv s')
+                                , neStaticEnv = Map.insert lowerName v (esStaticEnv s')
+                                , neObjTypes =
+                                    Map.insert lowerName effectiveType (esObjTypes s')
+                                }
+                        )
+                        s'
                     )
-                    s'
-                )
         Nothing -> case RAST.rExprDesc act of
             RAST.RName (NSimple n)
                 | Just srcIdx <- Map.lookup (T.toLower n) outerEnv -> do
                     destIdx <- declareSignal fName effectiveType AST.ObjVariable
-                    emit (Zeno.Elaboration.IR.Move srcIdx destIdx)
+                    emitParamCopy effectiveType srcIdx destIdx
             _ -> do
                 let oldEnv = esEnv s
                     oldExp = esExpectedType s
@@ -1226,7 +1474,13 @@ elabParamWithEnv outerEnv fName fType act = do
                 srcIdx <- elabRExpr act
                 modify' $ \s'' -> setEsExpectedType oldExp (setEsEnv oldEnv s'')
                 destIdx <- declareSignal fName effectiveType AST.ObjVariable
-                emit (Zeno.Elaboration.IR.Move srcIdx destIdx)
+                emitParamCopy effectiveType srcIdx destIdx
+  where
+    emitParamCopy vt srcIdx destIdx = do
+        slots <- typeSlotCount <$> derefTypeM vt
+        if slots == 1
+            then emit (Zeno.Elaboration.IR.Move srcIdx destIdx)
+            else emit (Zeno.Elaboration.IR.CopyMem srcIdx destIdx slots)
 
 -- | Helper to safely attempt static evaluation without crashing the main elaboration loop
 elabParam :: MonadElaborate m => Ident -> ST.VType -> RAST.RExpr -> m ()
@@ -1256,7 +1510,7 @@ extractFormalInfo (L _ (IObjDecl _ idents mode mExpr)) = case mode of
                     FormalObj i (Right (ST.VInterface (Just (nameToIdent viewName)))) Nothing mExpr
                 )
                 idents
-extractFormalInfo (L _ (ITypeDecl ident)) = return [FormalType ident]
+extractFormalInfo (L _ (ITypeDecl ident _)) = return [FormalType ident]
 extractFormalInfo (L _ (ISubprogDecl spec _)) = return [FormalSubprog (specName spec) spec]
 extractFormalInfo (L _ (IPkgDecl ident pkgName actuals)) = return [FormalPkg ident pkgName actuals]
 
@@ -1282,6 +1536,8 @@ physUnitScale name = case T.toLower (nameToIdent name) of
     "us" -> 1000000000.0
     "ms" -> 1000000000000.0
     "sec" -> 1000000000000000.0
+    "min" -> 60000000000000000.0
+    "hr" -> 3600000000000000000.0
     _ -> 1.0
 
 extractTimeMR :: MonadElaborate m => RAST.RExpr -> m Time
@@ -1443,6 +1699,71 @@ resolveAliasTarget (AST.NAnnotated val inner) = do
     expandedInner <- resolveAliasTarget inner
     return (AST.NAnnotated val expandedInner)
 resolveAliasTarget n = return n
+
+-- | When indexing an access type whose designated array has an unconstrained
+-- range, normalize @idxIdx@ to a 0-based ascending offset using the runtime
+-- bounds attached to @ptrIdx@ via 'SetGCBounds'. Returns
+-- @(effIdx, effBase, effIsDownto)@ for 'LoadArray' / 'StoreArray'.
+normalizeAccessIndex
+    :: MonadElaborate m
+    => ST.VType
+    -> MemIndex
+    -> MemIndex
+    -> MemIndex
+    -> Bool
+    -> m (MemIndex, MemIndex, Bool)
+normalizeAccessIndex (ST.VAccess inner _) ptrIdx idxIdx baseValIdx isDownto = do
+    actualInner <- derefTypeM inner
+    case actualInner of
+        ST.VArray (ST.VIndexDiscrete _ : _) _ _ ->
+            pure (idxIdx, baseValIdx, isDownto)
+        ST.VArray _ _ _ -> do
+            lowIdx <- allocMem
+            isAscIdx <- allocMem
+            effIdx <- allocMem
+            zeroIdx <- allocMem
+            emit (LoadArrayAttr ptrIdx AttrLow isDownto lowIdx)
+            emit (BinOp OpEq baseValIdx lowIdx isAscIdx)
+            emit (JumpIf isAscIdx 3)
+            emit (BinOp OpSub baseValIdx idxIdx effIdx)
+            emit (Jump 2)
+            emit (BinOp OpSub idxIdx baseValIdx effIdx)
+            emit (LoadConst (VInt 0) zeroIdx)
+            pure (effIdx, zeroIdx, False)
+        _ -> pure (idxIdx, baseValIdx, isDownto)
+normalizeAccessIndex _ _ idxIdx baseValIdx isDownto =
+    pure (idxIdx, baseValIdx, isDownto)
+
+-- | Emit a slice operation against an array whose runtime direction is only
+-- known from GC heap bounds metadata when @baseType@ is an unconstrained
+-- 'ST.VAccess'. Falls back to a single direct emit for statically known
+-- bounds/directions.
+emitWithAccessDirection
+    :: MonadElaborate m
+    => ST.VType
+    -> MemIndex
+    -> MemIndex
+    -> Bool
+    -> (Bool -> m ())
+    -> m ()
+emitWithAccessDirection (ST.VAccess inner _) ptrIdx baseValIdx defaultDownto emitSlice = do
+    actualInner <- derefTypeM inner
+    case actualInner of
+        ST.VArray (ST.VIndexDiscrete _ : _) _ _ -> emitSlice defaultDownto
+        ST.VArray _ _ _ -> do
+            lowIdx <- allocMem
+            isAscIdx <- allocMem
+            emit (LoadArrayAttr ptrIdx AttrLow defaultDownto lowIdx)
+            emit (BinOp OpEq baseValIdx lowIdx isAscIdx)
+            (_, descInsts) <- gatherInstrs (emitSlice True)
+            (_, ascInsts) <- gatherInstrs (emitSlice False)
+            emit (JumpIf isAscIdx (length descInsts + 2))
+            mapM_ emit descInsts
+            emit (Jump (length ascInsts + 1))
+            mapM_ emit ascInsts
+        _ -> emitSlice defaultDownto
+emitWithAccessDirection _ _ _ defaultDownto emitSlice =
+    emitSlice defaultDownto
 
 isComplexName :: AST.Name -> Bool
 isComplexName (AST.NSlice _ _) = True

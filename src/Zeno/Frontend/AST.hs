@@ -243,8 +243,8 @@ data InterfaceMode
 data InterfaceDecl
     = -- | Interface object declaration
       IObjDecl (Maybe ObjectClass) [Ident] InterfaceMode (Maybe Expr)
-    | -- | Interface type declaration
-      ITypeDecl Ident
+    | -- | Interface type declaration with optional generic type definition
+      ITypeDecl Ident (Maybe TypeDef)
     | -- | Interface subprogram declaration
       ISubprogDecl SubprogSpec (Maybe Name)
     | -- | Interface package declaration

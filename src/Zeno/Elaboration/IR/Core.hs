@@ -1267,6 +1267,7 @@ matchIntrinsic rawName =
                     -- TextIO
                     "read" -> Just (IntrinTextio (TioRead isStdLogicTextio isBitTextio))
                     "write" -> Just (IntrinTextio (TioWrite isStdLogicTextio isBitTextio))
+                    "swrite" -> Just (IntrinTextio (TioWrite False False))
                     "hread" -> Just (IntrinTextio (TioHRead isBitTextio))
                     "hwrite" -> Just (IntrinTextio (TioHWrite isBitTextio))
                     "oread" -> Just (IntrinTextio (TioORead isBitTextio))
@@ -1706,6 +1707,8 @@ data Instr
       StoreGCField !MemIndex !Int !MemIndex
     | -- | FreeGC href.
       FreeGC !MemIndex
+    | -- | SetGCBounds href left_bound is_downto.
+      SetGCBounds !MemIndex !MemIndex !Bool
     | -- Type Conversions
 
       -- | Image format src dest.
@@ -2043,12 +2046,14 @@ divValues x y = error $ "Invalid types for Div: " ++ show x ++ " and " ++ show y
 -- | Computes modulo of two values.
 modValues :: Value -> Value -> Value
 modValues (VInt a) (VInt b) = VInt (a `mod` b)
+modValues (VTime a) (VTime b) = VTime (a `mod` b)
 modValues (VReal a) (VReal b) = VReal (a - b * fromIntegral (floor (a / b) :: Int))
 modValues x y = error $ "Invalid types for Mod: " ++ show x ++ " and " ++ show y
 
 -- | Computes remainder of two values.
 remValues :: Value -> Value -> Value
 remValues (VInt a) (VInt b) = VInt (a `rem` b)
+remValues (VTime a) (VTime b) = VTime (a `rem` b)
 remValues _ _ = error "Invalid types for Rem"
 
 -- | Computes power of two values.
@@ -2480,53 +2485,105 @@ conditionValue (VInt a) = VBool (a /= 0)
 conditionValue VNull = VBool False
 conditionValue _ = VBool False
 
+-- | Compare two element lists lexicographically (VHDL LRM §9.2.3).
+lexCmpValues :: [Value] -> [Value] -> Ordering
+lexCmpValues [] [] = EQ
+lexCmpValues [] (_ : _) = LT
+lexCmpValues (_ : _) [] = GT
+lexCmpValues (x : xs) (y : ys) = case scalarOrd x y of
+    EQ -> lexCmpValues xs ys
+    ord -> ord
+  where
+    scalarOrd (VInt a) (VInt b) = compare a b
+    scalarOrd (VReal a) (VReal b) = compare a b
+    scalarOrd (VTime a) (VTime b) = compare a b
+    scalarOrd (VEnum a) (VEnum b) = compare a b
+    scalarOrd (VBool a) (VBool b) = compare a b
+    scalarOrd (VBit a) (VBit b) = compare a b
+    scalarOrd (VLogic a) (VLogic b) = compare a b
+    scalarOrd a b = compareValues a b
+
+-- | Extract a string or array value as a list of element values for ordering.
+asOrdElems :: Value -> Maybe [Value]
+asOrdElems (VArray xs) = Just xs
+asOrdElems (VString t) = Just [VEnum (fromEnum c) | c <- T.unpack t]
+asOrdElems _ = Nothing
+
 -- | Less than comparison.
 ltValues :: Value -> Value -> Value
 ltValues (VInt a) (VInt b) = VBool (a < b)
 ltValues (VReal a) (VReal b) = VBool (a < b)
+ltValues (VTime a) (VTime b) = VBool (a < b)
 ltValues (VEnum a) (VEnum b) = VBool (a < b)
 ltValues (VBool a) (VBool b) = VBool (a < b)
 ltValues (VBool a) (VEnum b) = VBool (not a && isTrueEnum b)
 ltValues (VEnum a) (VBool b) = VBool (not (isTrueEnum a) && b)
+ltValues (VBitVector a) (VBitVector b) = VBool (compare a b == LT)
+ltValues (VLogicVector a) (VLogicVector b) = VBool (compare a b == LT)
 ltValues VNull b = ltValues (VEnum 0) b
 ltValues a VNull = ltValues a (VEnum 0)
-ltValues _ _ = error "Invalid types for Lt"
+ltValues a b
+    | Just xs <- asOrdElems a
+    , Just ys <- asOrdElems b =
+        VBool (lexCmpValues xs ys == LT)
+    | otherwise = error $ "Invalid types for Lt: " ++ show a ++ " vs " ++ show b
 
 -- | Less than or equal comparison.
 lteValues :: Value -> Value -> Value
 lteValues (VInt a) (VInt b) = VBool (a <= b)
 lteValues (VReal a) (VReal b) = VBool (a <= b)
+lteValues (VTime a) (VTime b) = VBool (a <= b)
 lteValues (VEnum a) (VEnum b) = VBool (a <= b)
 lteValues (VBool a) (VBool b) = VBool (a <= b)
 lteValues (VBool a) (VEnum b) = VBool (not a || isTrueEnum b)
 lteValues (VEnum a) (VBool b) = VBool (not (isTrueEnum a) || b)
+lteValues (VBitVector a) (VBitVector b) = VBool (compare a b /= GT)
+lteValues (VLogicVector a) (VLogicVector b) = VBool (compare a b /= GT)
 lteValues VNull b = lteValues (VEnum 0) b
 lteValues a VNull = lteValues a (VEnum 0)
-lteValues _ _ = error "Invalid types for Lte"
+lteValues a b
+    | Just xs <- asOrdElems a
+    , Just ys <- asOrdElems b =
+        VBool (lexCmpValues xs ys /= GT)
+    | otherwise = error $ "Invalid types for Lte: " ++ show a ++ " vs " ++ show b
 
 -- | Greater than comparison.
 gtValues :: Value -> Value -> Value
 gtValues (VInt a) (VInt b) = VBool (a > b)
 gtValues (VReal a) (VReal b) = VBool (a > b)
+gtValues (VTime a) (VTime b) = VBool (a > b)
 gtValues (VEnum a) (VEnum b) = VBool (a > b)
 gtValues (VBool a) (VBool b) = VBool (a > b)
 gtValues (VBool a) (VEnum b) = VBool (a && not (isTrueEnum b))
 gtValues (VEnum a) (VBool b) = VBool (isTrueEnum a && not b)
+gtValues (VBitVector a) (VBitVector b) = VBool (compare a b == GT)
+gtValues (VLogicVector a) (VLogicVector b) = VBool (compare a b == GT)
 gtValues VNull b = gtValues (VEnum 0) b
 gtValues a VNull = gtValues a (VEnum 0)
-gtValues _ _ = error "Invalid types for Gt"
+gtValues a b
+    | Just xs <- asOrdElems a
+    , Just ys <- asOrdElems b =
+        VBool (lexCmpValues xs ys == GT)
+    | otherwise = error $ "Invalid types for Gt: " ++ show a ++ " vs " ++ show b
 
 -- | Greater than or equal comparison.
 gteValues :: Value -> Value -> Value
 gteValues (VInt a) (VInt b) = VBool (a >= b)
 gteValues (VReal a) (VReal b) = VBool (a >= b)
+gteValues (VTime a) (VTime b) = VBool (a >= b)
 gteValues (VEnum a) (VEnum b) = VBool (a >= b)
 gteValues (VBool a) (VBool b) = VBool (a >= b)
 gteValues (VBool a) (VEnum b) = VBool (a || not (isTrueEnum b))
 gteValues (VEnum a) (VBool b) = VBool (isTrueEnum a || not b)
+gteValues (VBitVector a) (VBitVector b) = VBool (compare a b /= LT)
+gteValues (VLogicVector a) (VLogicVector b) = VBool (compare a b /= LT)
 gteValues VNull b = gteValues (VEnum 0) b
 gteValues a VNull = gteValues a (VEnum 0)
-gteValues _ _ = error "Invalid types for Gte"
+gteValues a b
+    | Just xs <- asOrdElems a
+    , Just ys <- asOrdElems b =
+        VBool (lexCmpValues xs ys /= LT)
+    | otherwise = error $ "Invalid types for Gte: " ++ show a ++ " vs " ++ show b
 
 -- | Map ASCII character code to std_logic enum index if applicable.
 charToLogicEnum :: Int -> Int
@@ -2857,6 +2914,7 @@ getUses inst = case inst of
     LoadGCElem h _ _ -> [h]
     StoreGCElem h _ s -> [h, s]
     FreeGC h -> [h]
+    SetGCBounds h l _ -> [h, l]
     Image _ s _ -> [s]
     Value _ s _ -> [s]
     Equ s1 s2 d -> [s1, s2, d]
@@ -2987,6 +3045,7 @@ renameUsesWith rep inst = case inst of
     LoadGCElem h off d -> LoadGCElem (rep h) off d
     StoreGCElem h off s -> StoreGCElem (rep h) off (rep s)
     FreeGC h -> FreeGC (rep h)
+    SetGCBounds h l bd -> SetGCBounds (rep h) (rep l) bd
     Image t s d -> Image t (rep s) d
     Value t s d -> Value t (rep s) d
     Equ s1 s2 d -> Equ (rep s1) (rep s2) d

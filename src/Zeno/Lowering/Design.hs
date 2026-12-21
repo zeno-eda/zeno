@@ -870,7 +870,6 @@ specializeOpsWithEnums nonLogic nonBit typeMap = \case
             OpCondition -> case t of
                 TyBit -> OpConditionBit
                 TyLogic -> OpConditionLogic
-                TyEnum | isSafeLogicEnum s -> OpConditionLogic
                 _ -> op
             _ -> op
 
@@ -1125,6 +1124,7 @@ analyzePureSubprograms startMem subprogMap =
             StoreGCField r _ _ -> [r]
             StoreGCElem r _ _ -> [r]
             FreeGC r -> [r]
+            SetGCBounds r _ _ -> [r]
             CopyMem _ d count -> if count > 0 then [d .. d + count - 1] else [d]
             InitArray a _ _ -> [a]
             InitArrayDynamic a _ _ -> [a]
@@ -1166,6 +1166,7 @@ analyzePureSubprograms startMem subprogMap =
                     LoadGCField{} -> False
                     StoreGCField{} -> False
                     FreeGC{} -> False
+                    SetGCBounds{} -> False
                     LoadEvent{} -> False
                     LoadLastValue{} -> False
                     LoadLastEvent{} -> False
@@ -2902,7 +2903,7 @@ buildLoweredDesignWithSymbols
                 ]
 
             coroSubInstsForVec =
-                [ elems (lsubInsts lsub)
+                [ (sid, map pssMode (lsubParamSpecs lsub), elems (lsubInsts lsub))
                 | (sid, lsub) <- IM.toList (psaAllById specPureAnalysis)
                 , not (IM.member sid (psaById specPureAnalysis))
                 ]

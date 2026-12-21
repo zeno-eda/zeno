@@ -57,7 +57,9 @@ package env is
     impure function get_call_path return call_path_vector_ptr;
     function to_string(value: call_path_element) return string;
     function to_string(value: call_path_vector) return string;
+    function to_string(value: call_path_vector; separator: string) return string;
     function to_string(value: call_path_vector_ptr) return string;
+    function to_string(value: call_path_vector_ptr; separator: string) return string;
     impure function IsVhdlAssertFailed return boolean;
     impure function IsVhdlAssertFailed(level: severity_level) return boolean;
     impure function GetVhdlAssertCount return natural;
@@ -103,7 +105,9 @@ package body env is
     impure function get_call_path return call_path_vector_ptr is begin return null; end;
     function to_string(value: call_path_element) return string is begin return ""; end;
     function to_string(value: call_path_vector) return string is begin return ""; end;
+    function to_string(value: call_path_vector; separator: string) return string is begin return ""; end;
     function to_string(value: call_path_vector_ptr) return string is begin return ""; end;
+    function to_string(value: call_path_vector_ptr; separator: string) return string is begin return ""; end;
     impure function IsVhdlAssertFailed return boolean is begin return false; end;
     impure function IsVhdlAssertFailed(level: severity_level) return boolean is begin return false; end;
     impure function GetVhdlAssertCount return natural is begin return 0; end;

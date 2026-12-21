@@ -206,7 +206,17 @@ selectBestViable subtypes candidates viable mExpectedRet = case effective of
     _ -> case selectBestByScores scored of
         OverloadUnique (CandidateScore _ _ idx _)
             | Just best <- listToMaybe (drop idx candidates) -> pure (Right best)
-        OverloadAmbiguous _ -> pure (Left "Ambiguous overload")
+        OverloadAmbiguous winners
+            | (w@(CandidateScore _ _ idx _) : rest) <- winners
+            , all
+                ( \c ->
+                    OR.sigFormals (OR.scoreSig c) == OR.sigFormals (OR.scoreSig w)
+                        && OR.sigReturn (OR.scoreSig c) == OR.sigReturn (OR.scoreSig w)
+                )
+                rest
+            , Just best <- listToMaybe (drop idx candidates) ->
+                pure (Right best)
+            | otherwise -> pure (Left "Ambiguous overload")
         _ -> pure (Left "No matching subprogram")
     where
         filtered = case mExpectedRet of

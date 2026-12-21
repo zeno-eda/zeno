@@ -78,11 +78,14 @@ import Zeno.Elaboration.Utils
     , lookupIdent
     , matchChoice
     , mkRExpr
+    , emitWithAccessDirection
     , nameToIdent
+    , normalizeAccessIndex
     , packRecordIfFlat
     , packSoAIfArray
     , prepareForeignCall
     , processToolDirective
+    , protectedMethodCtx
     , recordFieldIndex
     , recordFieldOffset
     , resolveInstanceKey
@@ -100,6 +103,7 @@ import Zeno.Elaboration.Utils
     , typeSlotTypes
     , unpackRecordIfFlat
     , unpackSoAIfArray
+    , withPackageContext
     )
 import Zeno.Frontend.AST hiding
     ( BinaryOp (..)
@@ -1062,14 +1066,92 @@ lowerSigAssign targetExpr _ waveforms = do
                 elabAssignmentR targetExpr valIdx d
             RAST.RWFElemUnaffected -> pure ()
 
+-- | Look up the elaborated runtime type of a plain object/index/field name
+-- chain purely from 'esObjTypes', returning 'Nothing' for calls or protected
+-- methods.
+lookupElabNameType :: ElabState -> Name -> Maybe ST.VType
+lookupElabNameType s = go . stripNameAnnotRec
+  where
+    lookupField fields field =
+        lookup (T.toLower field) [(T.toLower fn, ft) | (fn, ft) <- fields]
+    go (AST.NSimple ident) = Map.lookup (T.toLower ident) (esObjTypes s)
+    go (AST.NIndexed base [_]) = do
+        baseTy <- go base
+        case baseTy of
+            ST.VArray (_ : rest) elemTy nm ->
+                Just $ if null rest then elemTy else ST.VArray rest elemTy nm
+            ST.VAccess (ST.VArray (_ : rest) elemTy nm) _ ->
+                Just $ if null rest then elemTy else ST.VArray rest elemTy nm
+            _ -> Nothing
+    go (AST.NSelected prefix field) = do
+        prefixTy <- go prefix
+        case prefixTy of
+            ST.VRecord fields _ -> lookupField fields field
+            ST.VAccess (ST.VRecord fields _) _ -> lookupField fields field
+            _ -> Nothing
+    go _ = Nothing
+
+-- | Resolve the elaborated runtime type of an expression, preferring
+-- 'lookupElabNameType' for 'RName' chains so evaluated bounds and SoA layout
+-- match what 'elabRExpr' actually allocated.
+resolveElabExprType :: MonadElaborate m => RAST.RExpr -> m ST.VType
+resolveElabExprType expr = case RAST.rExprDesc expr of
+    RAST.RName n -> do
+        s <- get
+        case lookupElabNameType s n of
+            Just vt -> derefTypeM vt
+            Nothing -> resolveExprType expr >>= derefTypeM
+    _ -> resolveExprType expr >>= derefTypeM
+
 -- | Lower a resolved sequential variable assignment.
 lowerVarAssign :: MonadElaborate m => RAST.RExpr -> RAST.RExpr -> m ()
 lowerVarAssign targetExpr valExpr = do
     targetType <- case RAST.rExprType targetExpr of
         ST.VUndefined -> resolveExprType targetExpr
         t -> pure t
-    valIdx <- withExpectedType (Just targetType) (elabStaticLitOrExpr targetType valExpr)
+    rawValIdx <- withExpectedType (Just targetType) (elabStaticLitOrExpr targetType valExpr)
+    valIdx <- coerceAssignSoA targetExpr targetType valExpr rawValIdx
     elabAssignmentR targetExpr valIdx (-1)
+
+-- | Coerce a lowered RHS value between SoA and AoS record-array layouts when
+-- assigning to a variable or slice whose representation differs from the RHS.
+coerceAssignSoA
+    :: MonadElaborate m
+    => RAST.RExpr -> ST.VType -> RAST.RExpr -> MemIndex -> m MemIndex
+coerceAssignSoA targetExpr targetType valExpr rawValIdx
+    | RAST.RName targetName <- RAST.rExprDesc targetExpr
+    , AST.NSlice base _ <- stripNameAnnotRec targetName = do
+        s <- get
+        resValTy <- speculate (withExpectedType Nothing (resolveElabExprType valExpr))
+        case (lookupElabNameType s base, resValTy) of
+            (Just rawBaseTy, Right valTy) -> do
+                baseTy <- derefTypeM rawBaseTy
+                if not (isJust (soaRecordArrayInfo baseTy))
+                    && isJust (soaRecordArrayInfo valTy)
+                    then packSoAIfArray valTy rawValIdx
+                    else pure rawValIdx
+            _ -> pure rawValIdx
+    | isNameOrCall valExpr = do
+        s <- get
+        tgtTy <- case RAST.rExprDesc targetExpr of
+            RAST.RName targetName
+                | Just rawT <- lookupElabNameType s targetName -> derefTypeM rawT
+            _ -> derefTypeM targetType
+        if isJust (soaRecordArrayInfo tgtTy)
+            then do
+                let untypedVal = valExpr{RAST.rExprType = ST.VUndefined}
+                resValTy <- speculate (withExpectedType Nothing (resolveElabExprType untypedVal))
+                case resValTy of
+                    Right valTy@ST.VArray{}
+                        | typeSlotCount valTy == 1 -> unpackSoAIfArray tgtTy rawValIdx
+                    _ -> pure rawValIdx
+            else pure rawValIdx
+    | otherwise = pure rawValIdx
+  where
+    isNameOrCall e = case RAST.rExprDesc e of
+        RAST.RName _ -> True
+        RAST.RFuncCall{} -> True
+        _ -> False
 
 -- | Lower a resolved force assignment.
 lowerForceStmt :: MonadElaborate m => RAST.RExpr -> RAST.RExpr -> m ()
@@ -1105,12 +1187,13 @@ elabElsifs
 elabElsifs [] mElse = maybe (pure ()) (mapM_ elabRSeqStmt) mElse
 elabElsifs ((cond, stmts) : rest) mElse = do
     condIdx <-
-        elabRExpr
-            ( RAST.RExpr
-                (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
-                ST.BindNone
-                (RAST.RUnary AST.UCondition cond)
-            )
+        withExpectedType Nothing $
+            elabRExpr
+                ( RAST.RExpr
+                    (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
+                    ST.BindNone
+                    (RAST.RUnary AST.UCondition cond)
+                )
     ((), thenInsts) <- gatherInstrs (mapM_ elabRSeqStmt stmts)
     ((), elseInsts) <- gatherInstrs (elabElsifs rest mElse)
     emitIfBranch condIdx thenInsts elseInsts
@@ -1265,12 +1348,13 @@ lowerNextStmt :: MonadElaborate m => Maybe Ident -> Maybe RAST.RExpr -> m ()
 lowerNextStmt mTarget mCond = case mCond of
     Just cond -> do
         condIdx <-
-            elabRExpr
-                ( RAST.RExpr
-                    (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
-                    ST.BindNone
-                    (RAST.RUnary AST.UCondition cond)
-                )
+            withExpectedType Nothing $
+                elabRExpr
+                    ( RAST.RExpr
+                        (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
+                        ST.BindNone
+                        (RAST.RUnary AST.UCondition cond)
+                    )
         emit (JumpIfNot condIdx 2)
         emit (LoopNext mTarget)
     Nothing -> emit (LoopNext mTarget)
@@ -1280,12 +1364,13 @@ lowerExitStmt :: MonadElaborate m => Maybe Ident -> Maybe RAST.RExpr -> m ()
 lowerExitStmt mTarget mCond = case mCond of
     Just cond -> do
         condIdx <-
-            elabRExpr
-                ( RAST.RExpr
-                    (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
-                    ST.BindNone
-                    (RAST.RUnary AST.UCondition cond)
-                )
+            withExpectedType Nothing $
+                elabRExpr
+                    ( RAST.RExpr
+                        (ST.VEnum [AST.ELId "false", AST.ELId "true"] Nothing)
+                        ST.BindNone
+                        (RAST.RUnary AST.UCondition cond)
+                    )
         emit (JumpIfNot condIdx 2)
         emit (LoopExit mTarget)
     Nothing -> emit (LoopExit mTarget)
@@ -1296,25 +1381,42 @@ lowerReturnStmt mExpr = case mExpr of
     Just expr -> do
         mRetType <- gets esReturnType
         valIdx <- withExpectedType mRetType (elabRExpr expr)
-        slots <- case mRetType of
+        (slots, finalValIdx) <- case mRetType of
             Just vt -> do
                 actType <- derefTypeM vt
-                return (typeSlotCount actType)
-            Nothing -> return 1
+                let retSlots = typeSlotCount actType
+                    isArrayRet = case actType of
+                        ST.VArray{} -> True
+                        _ -> False
+                    needSoACheck = isJust (soaRecordArrayInfo actType) || (retSlots == 1 && isArrayRet)
+                converted <-
+                    if needSoACheck
+                        then do
+                            exprType <- withExpectedType Nothing (resolveElabExprType expr)
+                            let exprSlots = typeSlotCount exprType
+                            if retSlots == 1 && isJust (soaRecordArrayInfo exprType)
+                                then packSoAIfArray exprType valIdx
+                                else
+                                    if isJust (soaRecordArrayInfo actType) && exprSlots == 1
+                                        then unpackSoAIfArray actType valIdx
+                                        else pure valIdx
+                        else pure valIdx
+                return (retSlots, converted)
+            Nothing -> return (1, valIdx)
         s'' <- get
         env <- ask
         case esReturnIdx s'' of
             Just retIdx -> do
                 if slots == 1
-                    then emit (Move valIdx retIdx)
+                    then emit (Move finalValIdx retIdx)
                     else forM_ [0 .. slots - 1] $ \i ->
-                        emit (Move (slotOffset valIdx i) (slotOffset retIdx i))
-                unless (eeInlining env) $ emit Return
+                        emit (Move (slotOffset finalValIdx i) (slotOffset retIdx i))
+                when (eeInSubprog env || eeInlining env) $ emit Return
             Nothing ->
                 throwError "Return statement with value outside of function"
     Nothing -> do
         env <- ask
-        unless (eeInlining env) $ emit Return
+        when (eeInSubprog env || eeInlining env) $ emit Return
 
 -- | Helper to evaluate and format assertion and report messages.
 elabReportMessage :: MonadElaborate m => RAST.RExpr -> m (Either T.Text MemIndex)
@@ -1467,7 +1569,7 @@ lowerCallStmt :: MonadElaborate m => Name -> [RAST.RAssocElem] -> [RAST.RAssocEl
 lowerCallStmt subprogName gActuals pActuals
     | T.toLower (nameToIdent (stripNameAnnot subprogName)) == "deallocate" =
         pure ()
-    | otherwise = do
+    | otherwise = withPackageContext subprogName $ do
         extraActuals <- case stripNameAnnot subprogName of
             AST.NIndexed _ es -> mapM (fmap (RAST.RAssocElem Nothing) . mkRExpr) es
             _ -> pure []
@@ -1643,10 +1745,41 @@ lowerCallStmt subprogName gActuals pActuals
                                 emit (Call (NativeIntrinsic (IntrinForeign fSpec)) callIdxs (-1))
                                 forM_ writebacks $ \(tgtExpr, tmpBase, wbDelay) ->
                                     elabAssignmentR tgtExpr tmpBase wbDelay
-                            (Nothing, Just intrin) ->
+                            (Nothing, Just intrin) -> do
                                 emit (Call (NativeIntrinsic intrin) actualIdxs (-1))
+                                let isSimpleNameExpr e = case RAST.rExprDesc e of
+                                        RAST.RName n
+                                            | AST.NSimple _ <- stripNameAnnotRec n -> True
+                                        _ -> False
+                                when (intrin == IntrinUniform) $
+                                    forM_ (zip formals (zip boundExprs perFormalIdxs)) $
+                                        \((fName, _, _), (expr, actIdxs)) ->
+                                            case (findFormalInfo fName, actIdxs) of
+                                                (Just (_, mMode), [actIdx])
+                                                    | mMode
+                                                        `elem` [ Just AST.ModeOut
+                                                               , Just AST.ModeInOut
+                                                               ]
+                                                    , not (isSimpleNameExpr expr) ->
+                                                        elabAssignmentR expr actIdx (-1)
+                                                _ -> pure ()
                             (Nothing, Nothing) -> do
-                                let cacheKey = SubprogCacheKey spec actualTypes genericsMap Nothing
+                                callerEnv <- ask
+                                curState <- get
+                                delayParams <-
+                                    if stmtsHaveNonLitDelay rstmts
+                                        then collectStaticDelayParams findFormalInfo formals boundExprs
+                                        else pure Map.empty
+                                let effGenericsMap = Map.union delayParams genericsMap
+                                    mPtTag = protectedMethodCtx callerEnv curState spec
+                                    cacheKey =
+                                        SubprogCacheKey
+                                            spec
+                                            actualTypes
+                                            effGenericsMap
+                                            Nothing
+                                            mPtTag
+                                            (eePkgCtx callerEnv)
                                 curSubprogIR <- gets esSubprogIR
                                 sub <- case Map.lookup cacheKey curSubprogIR of
                                     Just compiled -> pure compiled
@@ -1677,7 +1810,7 @@ lowerCallStmt subprogName gActuals pActuals
                                         compiled <-
                                             compileSubprogram
                                                 spec
-                                                genericsMap
+                                                effGenericsMap
                                                 actualTypes
                                                 Nothing
                                                 rdecls
@@ -1693,6 +1826,80 @@ lowerCallStmt subprogName gActuals pActuals
                                         actualIdxs
                                         (-1)
                                     )
+
+-- | Check whether a resolved expression is a physical time literal.
+isLiteralTimeExpr :: RAST.RExpr -> Bool
+isLiteralTimeExpr (RAST.RExpr _ _ (RAST.RLit (AST.LPhysical _ _))) = True
+isLiteralTimeExpr _ = False
+
+-- | Check whether any waveform element contains a non-literal delay expression.
+waveformsHaveNonLitDelay :: [RAST.RWaveformElement] -> Bool
+waveformsHaveNonLitDelay = any hasNonLit
+  where
+    hasNonLit (RAST.RWFElem _ (Just e)) = not (isLiteralTimeExpr e)
+    hasNonLit _ = False
+
+-- | Check whether a list of sequential statements contains any @wait for@ or
+-- waveform @after@ clause whose delay is not a physical literal.
+stmtsHaveNonLitDelay :: [Located RAST.RSeqStmt] -> Bool
+stmtsHaveNonLitDelay = any (stmtHasNonLitDelay . unLoc)
+  where
+    unLoc (L _ s) = s
+    stmtHasNonLitDelay (RAST.RSeqStmt desc) = case desc of
+        RAST.RWaitStmt _ _ _ (Just e) -> not (isLiteralTimeExpr e)
+        RAST.RSigAssign _ _ _ wfs -> waveformsHaveNonLitDelay wfs
+        RAST.RSeqCondAssign _ _ _ cwfs ->
+            any (\(RAST.RCondWaveform wfs _) -> waveformsHaveNonLitDelay wfs) cwfs
+        RAST.RSeqSelectAssign _ _ _ _ _ swfs ->
+            any (\(RAST.RSelectWaveform wfs _) -> waveformsHaveNonLitDelay wfs) swfs
+        RAST.RIfStmt _ _ _ thenStmts elsifs mElse ->
+            stmtsHaveNonLitDelay thenStmts
+                || any (stmtsHaveNonLitDelay . snd) elsifs
+                || maybe False stmtsHaveNonLitDelay mElse
+        RAST.RCaseStmt _ _ _ alts ->
+            any (\(RAST.RCaseAlternative _ body) -> stmtsHaveNonLitDelay body) alts
+        RAST.RLoopStmt _ _ body -> stmtsHaveNonLitDelay body
+        RAST.RSeqBlockStmt _ _ body -> stmtsHaveNonLitDelay body
+        RAST.RCondAnalyzeSeq _ thenStmts elsifs mElse ->
+            stmtsHaveNonLitDelay thenStmts
+                || any (stmtsHaveNonLitDelay . snd) elsifs
+                || maybe False stmtsHaveNonLitDelay mElse
+        _ -> False
+
+-- | Check whether a static value is a compact scalar suitable for specializing
+-- procedures with non-literal delays (avoiding code bloat on strings/arrays).
+isStaticDelayParamVal :: Value -> Bool
+isStaticDelayParamVal VTime{} = True
+isStaticDelayParamVal VReal{} = True
+isStaticDelayParamVal VInt{} = True
+isStaticDelayParamVal VBool{} = True
+isStaticDelayParamVal VEnum{} = True
+isStaticDelayParamVal _ = False
+
+-- | Collect statically evaluable scalar @constant@ (or default mode-@in@)
+-- actuals so procedures with non-literal @wait for@ / @after@ expressions can
+-- resolve static delays (e.g. OSVVM @CreateClock@ / @CreateReset@).
+collectStaticDelayParams
+    :: MonadElaborate m
+    => (Ident -> Maybe (Maybe AST.ObjectClass, Maybe AST.Mode))
+    -> [(Ident, ST.VType, Maybe Expr)]
+    -> [RAST.RExpr]
+    -> m (Map.Map Ident Value)
+collectStaticDelayParams findFormalInfo formals boundExprs =
+    foldM step Map.empty (zip formals boundExprs)
+  where
+    isConstInFormal name = case findFormalInfo name of
+        Just (Just AST.ObjConstant, _) -> True
+        Just (Nothing, Nothing) -> True
+        Just (Nothing, Just AST.ModeIn) -> True
+        _ -> False
+    step acc ((fName, fType, _), expr)
+        | not (isConstInFormal fName) = pure acc
+        | otherwise = do
+            res <- withExpectedType (Just fType) (speculate (evalStaticRExpr' (Just fType) expr))
+            pure $ case res of
+                Right val | isStaticDelayParamVal val -> Map.insert (T.toLower fName) val acc
+                _ -> acc
 
 -- | Assigns a value to a resolved target expression.
 elabAssignmentR :: MonadElaborate m => RAST.RExpr -> MemIndex -> Time -> m ()
@@ -1915,6 +2122,19 @@ elabArrayBoundInfo prefixType getBaseIdx = case prefixType of
     ST.VArray (ST.VIndexDiscrete (ST.VRangeDownto l _) : _) _ _ -> do
         li <- elabRExpr l
         pure (li, True)
+    ST.VAccess inner _ -> case inner of
+        ST.VArray (ST.VIndexDiscrete (ST.VRangeTo l _) : _) _ _ -> do
+            li <- elabRExpr l
+            pure (li, False)
+        ST.VArray (ST.VIndexDiscrete (ST.VRangeDownto l _) : _) _ _ -> do
+            li <- elabRExpr l
+            pure (li, True)
+        _ -> do
+            let isDowntoDefault = is1DVectorType inner
+            li <- allocMem
+            baseIdx <- getBaseIdx
+            emit (Zeno.Elaboration.IR.LoadArrayAttr baseIdx AttrLeft isDowntoDefault li)
+            pure (li, isDowntoDefault)
     _ -> do
         let isDowntoDefault = is1DVectorType prefixType
         li <- allocMem
@@ -1957,26 +2177,27 @@ elabProjectedSubName name = case stripNameAnnot name of
                 actualType <- derefTypeM nameType
                 case actualType of
                     ST.VRecord fields _ -> case stripNameAnnot name of
-                        NIndexed arrBase [lastIdx] -> do
-                            let simpleArrName = nameToIdent (stripNameAnnot arrBase)
-                            arrIdx <- lookupIdent simpleArrName
-                            arrBaseType <- resolvePrefixType arrBase
-                            (baseValIdx, isArrayDownto) <-
-                                elabArrayBoundInfo arrBaseType (pure arrIdx)
-                            idxIdx <- mkRExpr lastIdx >>= elabRExpr
-                            elemKey <- getElemKey arrIdx lastIdx
-                            s' <- get
-                            case Map.lookup elemKey (esProjectedElements s') of
-                                Just existingRec -> pure existingRec
-                                Nothing -> do
-                                    let nullRec =
-                                            VRecordVal
-                                                ( IM.fromList
-                                                    [(i, VNull) | i <- [0 .. length fields - 1]]
-                                                )
-                                    loadedRec <- allocMem
-                                    emit (LoadConst nullRec loadedRec)
-                                    pure loadedRec
+                        NIndexed arrBase [lastIdx]
+                            | NSimple simpleArrName <- stripNameAnnot arrBase -> do
+                                arrIdx <- lookupIdent simpleArrName
+                                arrBaseType <- resolvePrefixType arrBase
+                                actualArrBaseType <- derefTypeM arrBaseType
+                                (baseValIdx, isArrayDownto) <-
+                                    elabArrayBoundInfo actualArrBaseType (pure arrIdx)
+                                idxIdx <- mkRExpr lastIdx >>= elabRExpr
+                                elemKey <- getElemKey arrIdx lastIdx
+                                s' <- get
+                                case Map.lookup elemKey (esProjectedElements s') of
+                                    Just existingRec -> pure existingRec
+                                    Nothing -> do
+                                        let nullRec =
+                                                VRecordVal
+                                                    ( IM.fromList
+                                                        [(i, VNull) | i <- [0 .. length fields - 1]]
+                                                    )
+                                        loadedRec <- allocMem
+                                        emit (LoadConst nullRec loadedRec)
+                                        pure loadedRec
                         _ -> do
                             let nullRec =
                                     VRecordVal
@@ -2034,7 +2255,7 @@ elabProjectedSubName name = case stripNameAnnot name of
                     _ -> elabRExpr (RAST.untypedRExpr (RAST.RName n))
             NSlice prefix rng -> do
                 prefixIdx <- projectFromRoot rootIdx prefix
-                prefixType <- resolvePrefixType prefix
+                prefixType <- resolvePrefixType prefix >>= derefTypeM
                 (baseValIdx, isArrayDownto) <- elabArrayBoundInfo prefixType (pure prefixIdx)
                 vrng <- elabRange rng
                 let (isDownto, e1, e2) = case vrng of
@@ -2043,16 +2264,17 @@ elabProjectedSubName name = case stripNameAnnot name of
                 sIdx <- elabRExpr e1
                 eIdx <- elabRExpr e2
                 sliceIdx <- allocMem
-                emit
-                    ( Zeno.Elaboration.IR.LoadSlice
-                        prefixIdx
-                        sIdx
-                        eIdx
-                        baseValIdx
-                        isArrayDownto
-                        isDownto
-                        sliceIdx
-                    )
+                emitWithAccessDirection prefixType prefixIdx baseValIdx isArrayDownto $ \effArrDownto ->
+                    emit
+                        ( Zeno.Elaboration.IR.LoadSlice
+                            prefixIdx
+                            sIdx
+                            eIdx
+                            baseValIdx
+                            effArrDownto
+                            isDownto
+                            sliceIdx
+                        )
                 pure sliceIdx
             _ -> elabRExpr (RAST.untypedRExpr (RAST.RName n))
 
@@ -2148,51 +2370,70 @@ lowerSelectedAssignment prefix field valIdx d
                                 _ -> pure valIdx
                         Nothing -> pure valIdx
                     case stripNameAnnot prefix of
-                        NIndexed arrBase [lastIdx] -> do
-                            let simpleArrName = nameToIdent (stripNameAnnot arrBase)
-                            arrIdx <- lookupIdent simpleArrName
-                            arrBaseType <- resolvePrefixType arrBase
-                            (baseValIdx, isArrayDownto) <-
-                                elabArrayBoundInfo arrBaseType (pure arrIdx)
-                            idxIdx <- mkRExpr lastIdx >>= elabRExpr
-                            offsetIdx <- elabIndexOffset arrBaseType idxIdx
-                            elemKey <- getElemKey arrIdx lastIdx
-                            if d < 0
-                                then do
-                                    elemIdx <- allocMem
-                                    emit (LoadArray arrIdx idxIdx baseValIdx isArrayDownto elemIdx)
-                                    emit (StoreRecordField elemIdx fIdx packedFieldVal)
-                                    emit (StoreArray arrIdx idxIdx baseValIdx isArrayDownto elemIdx)
-                                else do
-                                    s <- get
-                                    recToUpdate <- case Map.lookup elemKey (esProjectedElements s) of
-                                        Just existingRec -> pure existingRec
-                                        Nothing -> do
-                                            let nullRec =
-                                                    VRecordVal
-                                                        ( IM.fromList
-                                                            [ (i, VNull)
-                                                            | i <- [0 .. length fields - 1]
-                                                            ]
-                                                        )
-                                            loadedRec <- allocMem
-                                            emit (LoadConst nullRec loadedRec)
-                                            pure loadedRec
-                                    emit (StoreRecordField recToUpdate fIdx packedFieldVal)
-                                    emit (ScheduleArrayAssign recToUpdate offsetIdx arrIdx d)
-                                    modify' $ \s' ->
-                                        setEsProjectedElements
-                                            ( Map.insert
-                                                elemKey
-                                                recToUpdate
-                                                (esProjectedElements s')
-                                            )
-                                            s'
+                        NIndexed arrBase [lastIdx]
+                            | NSimple simpleArrName <- stripNameAnnot arrBase -> do
+                                arrIdx <- lookupIdent simpleArrName
+                                arrBaseType <- resolvePrefixType arrBase
+                                actualArrBaseType <- derefTypeM arrBaseType
+                                (baseValIdx, isArrayDownto) <-
+                                    elabArrayBoundInfo actualArrBaseType (pure arrIdx)
+                                idxIdx <- mkRExpr lastIdx >>= elabRExpr
+                                offsetIdx <- elabIndexOffset arrBaseType idxIdx
+                                elemKey <- getElemKey arrIdx lastIdx
+                                if d < 0
+                                    then case actualArrBaseType of
+                                        ST.VAccess _ _ -> do
+                                            (effIdx, effBase, effDownto) <-
+                                                normalizeAccessIndex
+                                                    actualArrBaseType
+                                                    arrIdx
+                                                    idxIdx
+                                                    baseValIdx
+                                                    isArrayDownto
+                                            arrTmp <- allocMem
+                                            elemIdx <- allocMem
+                                            emit (Zeno.Elaboration.IR.LoadGCElem arrIdx 0 arrTmp)
+                                            emit (LoadArray arrTmp effIdx effBase effDownto elemIdx)
+                                            emit (StoreRecordField elemIdx fIdx packedFieldVal)
+                                            emit (StoreArray arrTmp effIdx effBase effDownto elemIdx)
+                                            emit (StoreGCElem arrIdx 0 arrTmp)
+                                        _ -> do
+                                            elemIdx <- allocMem
+                                            emit (LoadArray arrIdx idxIdx baseValIdx isArrayDownto elemIdx)
+                                            emit (StoreRecordField elemIdx fIdx packedFieldVal)
+                                            emit (StoreArray arrIdx idxIdx baseValIdx isArrayDownto elemIdx)
+                                    else do
+                                        s <- get
+                                        recToUpdate <- case Map.lookup elemKey (esProjectedElements s) of
+                                            Just existingRec -> pure existingRec
+                                            Nothing -> do
+                                                let nullRec =
+                                                        VRecordVal
+                                                            ( IM.fromList
+                                                                [ (i, VNull)
+                                                                | i <- [0 .. length fields - 1]
+                                                                ]
+                                                            )
+                                                loadedRec <- allocMem
+                                                emit (LoadConst nullRec loadedRec)
+                                                pure loadedRec
+                                        emit (StoreRecordField recToUpdate fIdx packedFieldVal)
+                                        emit (ScheduleArrayAssign recToUpdate offsetIdx arrIdx d)
+                                        modify' $ \s' ->
+                                            setEsProjectedElements
+                                                ( Map.insert
+                                                    elemKey
+                                                    recToUpdate
+                                                    (esProjectedElements s')
+                                                )
+                                                s'
                         _
                             | d < 0 -> do
-                                tempIdx <- elabRExpr (RAST.untypedRExpr (RAST.RName prefix))
+                                rawIdx <- elabRExpr (RAST.untypedRExpr (RAST.RName prefix))
+                                tempIdx <- packRecordIfFlat actualPrefixType rawIdx
                                 emit (StoreRecordField tempIdx fIdx packedFieldVal)
-                                elabAssignmentR (RAST.untypedRExpr (RAST.RName prefix)) tempIdx (-1)
+                                flatIdx <- unpackRecordIfFlat actualPrefixType tempIdx
+                                elabAssignmentR (RAST.untypedRExpr (RAST.RName prefix)) flatIdx (-1)
                             | otherwise -> do
                                 baseValIdx <- elabProjectedSubName prefix
                                 tempIdx <- allocMem
@@ -2297,8 +2538,42 @@ lowerIndexedAssignment base exprs valIdx d = case reverse exprs of
             unless handledSoAElemIdx $ do
                 baseType <- resolvePrefixType base
                 actualBaseType <- derefTypeM baseType
-                if isJust (soaRecordArrayInfo actualBaseType)
-                    then do
+                case actualBaseType of
+                    ST.VAccess inner _ -> do
+                        actualInner <- derefTypeM inner
+                        ptrIdx <- elabRExpr (RAST.untypedRExpr (RAST.RName base))
+                        arrTmp <- allocMem
+                        emit (Zeno.Elaboration.IR.LoadGCElem ptrIdx 0 arrTmp)
+                        (baseValIdx, isArrayDownto) <-
+                            elabArrayBoundInfo actualBaseType (pure ptrIdx)
+                        mElemRecordType <- case actualInner of
+                            ST.VArray _ elemType _ -> do
+                                actualElemType <- derefTypeM elemType
+                                case actualElemType of
+                                    ST.VRecord{} -> pure (Just actualElemType)
+                                    _ -> pure Nothing
+                            _ -> pure Nothing
+                        actualValIdx <- case mElemRecordType of
+                            Just recType -> packRecordIfFlat recType valIdx
+                            Nothing -> pure valIdx
+                        idxIdx <- mkRExpr lastIdx >>= elabRExpr
+                        (effIdx, effBase, effDownto) <-
+                            normalizeAccessIndex
+                                actualBaseType
+                                ptrIdx
+                                idxIdx
+                                baseValIdx
+                                isArrayDownto
+                        emit
+                            ( StoreArray
+                                arrTmp
+                                effIdx
+                                effBase
+                                effDownto
+                                actualValIdx
+                            )
+                        emit (StoreGCElem ptrIdx 0 arrTmp)
+                    _ | isJust (soaRecordArrayInfo actualBaseType) -> do
                         let mSlots = typeSlotCount actualBaseType
                         arrSlotBase <- elabRExpr (RAST.untypedRExpr (RAST.RName base))
                         (baseValIdx, isArrayDownto) <-
@@ -2314,9 +2589,15 @@ lowerIndexedAssignment base exprs valIdx d = case reverse exprs of
                             offsetIdx
                             d
                             mSlots
-                    else do
-                        (baseValIdx, isArrayDownto) <-
-                            elabArrayBoundInfo baseType (elabProjectedSubName base)
+                    _ -> do
+                        (baseValIdx, isArrayDownto) <- case stripNameAnnotRec base of
+                            NSelected ptr field
+                                | T.toLower field == "all" -> do
+                                    ptrType <- resolvePrefixType ptr >>= derefTypeM
+                                    elabArrayBoundInfo
+                                        ptrType
+                                        (elabRExpr (RAST.untypedRExpr (RAST.RName ptr)))
+                            _ -> elabArrayBoundInfo baseType (elabProjectedSubName base)
                         mElemRecordType <- case actualBaseType of
                             ST.VArray _ elemType _ -> do
                                 actualElemType <- derefTypeM elemType
@@ -2529,28 +2810,55 @@ lowerIndexedAssignment base exprs valIdx d = case reverse exprs of
 lowerSliceAssignment :: MonadElaborate m => Name -> Range -> MemIndex -> Time -> m ()
 lowerSliceAssignment base rng valIdx d = do
     let strippedBase = stripNameAnnot base
+    (boundsBase, boundsType) <- case stripNameAnnotRec base of
+        NSelected ptr field | T.toLower field == "all" -> do
+            pt <- resolvePrefixType ptr >>= derefTypeM
+            pure (ptr, pt)
+        _ -> do
+            bt <- resolvePrefixType base >>= derefTypeM
+            pure (base, bt)
     baseType <- resolvePrefixType base
-    (baseValIdx, isArrayDownto) <- elabArrayBoundInfo baseType (elabProjectedSubName base)
+    actualBaseType <- derefTypeM baseType
+    let soaSlots = case soaRecordArrayInfo actualBaseType of
+            Just (_, _, elemType) -> typeSlotCount elemType
+            Nothing -> 1
+    boundsIdx <- elabProjectedSubName boundsBase
+    (baseValIdx, isArrayDownto) <- elabArrayBoundInfo boundsType (pure boundsIdx)
     vrng <- elabRange rng
     let (isDownto, e1, e2) = case vrng of
             ST.VRangeTo a b -> (False, a, b)
             ST.VRangeDownto a b -> (True, a, b)
     sIdx <- elabRExpr e1
     eIdx <- elabRExpr e2
-    let emitSliceStore = do
+    let mkSliceInstrs effArrDownto tgtIdx =
+            [ StoreSlice
+                (slotOffset tgtIdx k)
+                sIdx
+                eIdx
+                baseValIdx
+                effArrDownto
+                isDownto
+                (slotOffset valIdx k)
+            | k <- [0 .. soaSlots - 1]
+            ]
+        emitSliceStoreTo tgtIdx =
+            emitWithAccessDirection boundsType boundsIdx baseValIdx isArrayDownto $ \effArrDownto ->
+                mapM_ emit (mkSliceInstrs effArrDownto tgtIdx)
+        emitSliceStore = do
             baseValIdx' <- elabProjectedSubName base
-            tempIdx <- allocMem
-            emit (Move baseValIdx' tempIdx)
-            emit (StoreSlice tempIdx sIdx eIdx baseValIdx isArrayDownto isDownto valIdx)
+            tempIdx <- allocMemN soaSlots
+            forM_ [0 .. soaSlots - 1] $ \k ->
+                emit (Move (slotOffset baseValIdx' k) (slotOffset tempIdx k))
+            emitSliceStoreTo tempIdx
             elabAssignmentR (RAST.untypedRExpr (RAST.RName base)) tempIdx d
     if d < 0
         then case strippedBase of
             NSimple simpleName -> do
                 destIdx <- lookupIdent simpleName
-                emit (StoreSlice destIdx sIdx eIdx baseValIdx isArrayDownto isDownto valIdx)
+                emitSliceStoreTo destIdx
             _ -> do
                 tempIdx <- elabRExpr (RAST.untypedRExpr (RAST.RName base))
-                emit (StoreSlice tempIdx sIdx eIdx baseValIdx isArrayDownto isDownto valIdx)
+                emitSliceStoreTo tempIdx
                 elabAssignmentR (RAST.untypedRExpr (RAST.RName base)) tempIdx (-1)
         else case strippedBase of
             NSimple simpleName -> do

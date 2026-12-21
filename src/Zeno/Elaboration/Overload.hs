@@ -146,7 +146,8 @@ classifySubprogName :: MonadElaborate m => AST.Name -> m SubprogNameInfo
 classifySubprogName name_raw = do
     let name = stripLibraryPrefix name_raw
     s <- get
-    case stripNameAnnot name of
+    case stripNameAnnotRec name of
+        NIndexed inner _ -> classifySubprogName inner
         NSignature bn sig -> return $ SubprogNameInfo Nothing (nameToIdent bn) (Just sig) Nothing
         NSelected prefix selector -> do
             let pkgName = T.toLower (nameToIdent prefix)
@@ -176,7 +177,15 @@ tryImplicitSubprogram actualName actuals = do
         Just res -> return (Just res)
         Nothing -> do
             mMinMax <- tryMinMax
-            maybe tryNow (return . Just) mMinMax
+            case mMinMax of
+                Just res -> return (Just res)
+                Nothing -> do
+                    mNow <- tryNow
+                    case mNow of
+                        Just res -> return (Just res)
+                        Nothing -> do
+                            mResLim <- tryResolutionLimit
+                            maybe tryEnvStopFinish (return . Just) mResLim
     where
         lowerName = T.toLower actualName
         toDef spec = resolveRSubprogDef spec [] []
@@ -247,6 +256,28 @@ tryImplicitSubprogram actualName actuals = do
                 Just <$> toDef spec
             | otherwise = return Nothing
 
+        -- Synthesize an implicit 'std.env.resolution_limit' function (returns delay_length).
+        tryResolutionLimit
+            | lowerName == "resolution_limit" && null actuals = do
+                let spec =
+                        AST.FuncSpec
+                            AST.Pure
+                            (AST.DId "resolution_limit")
+                            Nothing
+                            []
+                            Nothing
+                            (AST.SubtypeInd Nothing (AST.NSimple "delay_length") Nothing)
+                Just <$> toDef spec
+            | otherwise = return Nothing
+
+        -- Synthesize implicit 'std.env.stop' / 'std.env.finish' procedures.
+        tryEnvStopFinish
+            | lowerName `elem` ["stop", "finish"] && length actuals <= 1 = do
+                let params = [mkInParam "status" "integer" | not (null actuals)]
+                    spec = AST.ProcSpec (AST.DId lowerName) Nothing params
+                Just <$> toDef spec
+            | otherwise = return Nothing
+
 -- | Check if a resolved expression is context-dependent (its type can vary with expected type context).
 isContextDependentExpr :: ElabState -> RAST.RExpr -> Bool
 isContextDependentExpr s (RAST.RExpr _ _ desc) = case desc of
@@ -291,15 +322,22 @@ resolveActualType
     -> m (Either String ST.VType)
 resolveActualType subtypes act formalType inferredTypes = do
     s <- get
+    formalActual <- derefTypeM formalType
+    let isEnumLitMatch = case (formalActual, RAST.rExprDesc act) of
+            (ST.VEnum lits _, RAST.RName n)
+                | AST.NSimple nm <- stripNameAnnotRec n
+                , not (Map.member (T.toLower nm) (esEnv s)) ->
+                    any (\case AST.ELId li -> T.toLower li == T.toLower nm; _ -> False) lits
+            _ -> False
     case [t | t <- inferredTypes, isCompatible subtypes formalType t] of
         (t : _) -> return (Right t) -- First compatible inferred type
-        [] ->
-            if not (null inferredTypes) && not (isContextDependentExpr s act)
-                then
-                    return (Left "Type mismatch: actual type is incompatible with formal parameter")
-                else speculate $ do
-                    modify' $ \s' -> (setEsExpectedType (Just formalType) s')
-                    resolveExprType act
+        []
+            | isEnumLitMatch -> return (Right formalType)
+            | not (null inferredTypes) && not (isContextDependentExpr s act) ->
+                return (Left "Type mismatch: actual type is incompatible with formal parameter")
+            | otherwise -> speculate $ do
+                modify' $ \s' -> (setEsExpectedType (Just formalType) s')
+                resolveExprType act
 
 -- | Check a single candidate subprogram definition for viability.
 -- Returns the candidate paired with a 'ViabilityResult' carrying either
@@ -371,12 +409,19 @@ checkOneCandidate subtypes mSig mExpectedRet actuals def = do
                                 )
                                 actualTypes
                                 (map (\(_, t, _) -> t) formals)
+                    let mismatches =
+                            [ prettyStr act ++ " vs " ++ prettyStr ft
+                            | (act, (_, ft, _)) <- zip actualTypes formals
+                            , not (isCompatible subtypes ft act)
+                            ]
                     if not typeMatches
                         then
                             return
                                 ( def
-                                , NotViable
-                                    "One or more actual types are not compatible with corresponding formal types"
+                                , NotViable $
+                                    "One or more actual types are not compatible with corresponding formal types ("
+                                        ++ intercalate ", " mismatches
+                                        ++ ")"
                                 )
                         else do
                             let retMatches =
@@ -388,14 +433,24 @@ checkOneCandidate subtypes mSig mExpectedRet actuals def = do
                                         _ -> False
                             if not retMatches
                                 then
-                                    return
-                                        ( def
-                                        , NotViable $
-                                            "Return type mismatch: expected "
-                                                ++ showRetType mExpectedRet
-                                                ++ " but candidate returns "
-                                                ++ maybe "procedure" prettyStr mRetType
-                                        )
+                                    let detail = case (mExpectedRet, mRetType) of
+                                            (Just (Just expected), Just actual)
+                                                | prettyStr expected == prettyStr actual ->
+                                                    " ["
+                                                        ++ show expected
+                                                        ++ " vs "
+                                                        ++ show actual
+                                                        ++ "]"
+                                            _ -> ""
+                                     in return
+                                            ( def
+                                            , NotViable $
+                                                "Return type mismatch: expected "
+                                                    ++ showRetType mExpectedRet
+                                                    ++ " but candidate returns "
+                                                    ++ maybe "procedure" prettyStr mRetType
+                                                    ++ detail
+                                            )
                                 else do
                                     sigMatches <-
                                         case mSig of
@@ -709,7 +764,7 @@ resolveRSubprogDef spec decls stmts =
             AST.ProcSpec _ (Just gs) _ -> gs
             AST.FuncSpec _ _ (Just gs) _ _ _ -> gs
             _ -> []
-        typeGenerics = [ident | L _ (AST.ITypeDecl ident) <- gFormals]
+        typeGenerics = [ident | L _ (AST.ITypeDecl ident _) <- gFormals]
         pFormals = case spec of
             AST.ProcSpec _ _ ps -> ps
             AST.FuncSpec _ _ _ ps _ _ -> ps
