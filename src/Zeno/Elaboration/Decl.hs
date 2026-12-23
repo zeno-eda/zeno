@@ -1846,16 +1846,23 @@ importPkgInst inst selector =
                 Nothing -> Map.empty
 
 mergePkgSubprogs :: [ResolvedSubprogDef] -> [ResolvedSubprogDef] -> [ResolvedSubprogDef]
-mergePkgSubprogs new [] = new
-mergePkgSubprogs new [old0] =
+mergePkgSubprogs preferred [] = preferred
+mergePkgSubprogs preferred [old0] =
     let !key0 = subprogMergeKey old0
-     in filter (\def -> subprogMergeKey def /= key0) new ++ [old0]
-mergePkgSubprogs new old =
-    let oldKeys = Set.fromList (map subprogMergeKey old)
-     in filter (\def -> not (Set.member (subprogMergeKey def) oldKeys)) new ++ old
+     in if any ((== key0) . subprogMergeKey) preferred
+            then preferred
+            else preferred ++ [old0]
+mergePkgSubprogs preferred old =
+    let prefKeys = Set.fromList (map subprogMergeKey preferred)
+     in preferred ++ filter (\def -> not (Set.member (subprogMergeKey def) prefKeys)) old
 
-subprogMergeKey :: ResolvedSubprogDef -> (SubprogSpec, [ST.VType], Maybe ST.VType)
-subprogMergeKey def = (rsdSpec def, [ft | (_, ft, _) <- rsdFormals def], rsdRetType def)
+subprogMergeKey :: ResolvedSubprogDef -> (Bool, Ident, [ST.VType], Maybe ST.VType)
+subprogMergeKey def =
+    (isFunc, T.toLower (designatorToIdent n), [ft | (_, ft, _) <- rsdFormals def], rsdRetType def)
+  where
+    (isFunc, n) = case rsdSpec def of
+        FuncSpec _ nm _ _ _ _ -> (True, nm)
+        ProcSpec nm _ _ -> (False, nm)
 
 -- | Import fallback package declarations without overriding names already
 -- brought into scope by explicit @use@ clauses.
@@ -1866,7 +1873,7 @@ importPkgInstFallback inst =
             $ setEsTypeEnv (Map.union (esTypeEnv s) (piTypeEnv inst))
             $ setEsSubprogDefs
                 ( Map.unionWith
-                    (\existing fallback -> mergePkgSubprogs fallback existing)
+                    mergePkgSubprogs
                     (esSubprogDefs s)
                     (piSubprogDefs inst)
                 )

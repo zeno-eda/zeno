@@ -20,7 +20,7 @@ where
 
 import Control.Monad (foldM, when, zipWithM)
 import Control.Monad.Except (throwError)
-import Control.Monad.Reader (ask)
+import Control.Monad.Reader (ask, local)
 import Control.Monad.State.Strict (get, gets, modify')
 import Data.Array (listArray)
 import Data.Foldable (forM_, mapM_)
@@ -2659,6 +2659,9 @@ lowerCall binding subprogName gActuals pActuals =
                                                 callerEnv <- ask
                                                 curState <- get
                                                 let mPtTag = protectedMethodCtx callerEnv curState spec
+                                                    mPkgTag = case eePkgCtx callerEnv of
+                                                        Just p -> Just p
+                                                        Nothing -> rsdPackage resolvedDef
                                                     cacheKey =
                                                         SubprogCacheKey
                                                             spec
@@ -2666,7 +2669,7 @@ lowerCall binding subprogName gActuals pActuals =
                                                             genericsMap
                                                             mExpected
                                                             mPtTag
-                                                            (eePkgCtx callerEnv)
+                                                            mPkgTag
                                                 curSubprogIR <- gets esSubprogIR
                                                 sub <- case Map.lookup cacheKey curSubprogIR of
                                                     Just compiled -> return compiled
@@ -2702,13 +2705,14 @@ lowerCall binding subprogName gActuals pActuals =
                                                             )
                                                         curExp <- gets esExpectedType
                                                         compiled <-
-                                                            compileSubprogram
-                                                                spec
-                                                                genericsMap
-                                                                actualTypes
-                                                                curExp
-                                                                rdecls
-                                                                rstmts
+                                                            local (\e -> e{eePkgCtx = mPkgTag}) $
+                                                                compileSubprogram
+                                                                    spec
+                                                                    genericsMap
+                                                                    actualTypes
+                                                                    curExp
+                                                                    rdecls
+                                                                    rstmts
                                                         modify' $ \s' ->
                                                             ( setEsSubprogIR
                                                                 ( Map.insert

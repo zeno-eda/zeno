@@ -1772,6 +1772,9 @@ lowerCallStmt subprogName gActuals pActuals
                                         else pure Map.empty
                                 let effGenericsMap = Map.union delayParams genericsMap
                                     mPtTag = protectedMethodCtx callerEnv curState spec
+                                    mPkgTag = case eePkgCtx callerEnv of
+                                        Just p -> Just p
+                                        Nothing -> rsdPackage resolvedDef
                                     cacheKey =
                                         SubprogCacheKey
                                             spec
@@ -1779,7 +1782,7 @@ lowerCallStmt subprogName gActuals pActuals
                                             effGenericsMap
                                             Nothing
                                             mPtTag
-                                            (eePkgCtx callerEnv)
+                                            mPkgTag
                                 curSubprogIR <- gets esSubprogIR
                                 sub <- case Map.lookup cacheKey curSubprogIR of
                                     Just compiled -> pure compiled
@@ -1808,13 +1811,14 @@ lowerCallStmt subprogName gActuals pActuals
                                                 (Map.insert cacheKey stub (esSubprogIR s'))
                                                 s'
                                         compiled <-
-                                            compileSubprogram
-                                                spec
-                                                effGenericsMap
-                                                actualTypes
-                                                Nothing
-                                                rdecls
-                                                rstmts
+                                            local (\e -> e{eePkgCtx = mPkgTag}) $
+                                                compileSubprogram
+                                                    spec
+                                                    effGenericsMap
+                                                    actualTypes
+                                                    Nothing
+                                                    rdecls
+                                                    rstmts
                                         modify' $ \s' ->
                                             setEsSubprogIR
                                                 (Map.insert cacheKey compiled (esSubprogIR s'))

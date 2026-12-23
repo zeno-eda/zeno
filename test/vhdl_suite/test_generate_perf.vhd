@@ -35,6 +35,10 @@ begin
 end architecture;
 
 -- Mid-level component with generate loops
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
 entity perf_mid is
   generic (
     G_NUM_INST : natural := 8
@@ -82,6 +86,10 @@ begin
 end architecture;
 
 -- Another component for deeper hierarchy
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
 entity perf_low is
   generic (
     G_NUM : natural := 4
@@ -111,6 +119,10 @@ begin
 end architecture;
 
 -- Top-level with many nested generate loops
+library ieee;
+use ieee.std_logic_1164.all;
+use ieee.numeric_std.all;
+
 entity test_generate_perf is
   generic (
     G_OUTER_LOOPS  : natural := 6;
