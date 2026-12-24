@@ -66,6 +66,7 @@ data ParsedDesign = ParsedDesign
     { pdDesignFile :: !DesignFile
     , pdFileUnits :: ![ParsedUnit]
     , pdUnitFilePaths :: !(Map.Map SrcSpan FilePath)
+    , pdPkgFilePaths :: !(Map.Map Ident FilePath)
     }
     deriving (Show)
 
@@ -98,6 +99,20 @@ assembleParsedDesign parsed =
         , pdUnitFilePaths =
             Map.fromList
                 [(sp, puFilePath pu) | pu <- parsed, L sp _ <- puUnits pu]
+        , pdPkgFilePaths =
+            Map.union
+                ( Map.fromList
+                    [ (T.toLower name, puFilePath pu)
+                    | pu <- parsed
+                    , L _ (PackageBody name _) <- puUnits pu
+                    ]
+                )
+                ( Map.fromList
+                    [ (T.toLower name, puFilePath pu)
+                    | pu <- parsed
+                    , L _ (PackageDecl name _ _) <- puUnits pu
+                    ]
+                )
         }
 
 -- | Parse multiple VHDL source files into a 'ParsedDesign'.

@@ -19,6 +19,7 @@ module Zeno.Elaboration.Elaborator
     , elaborateDesignWithMap
     , elaborateRDesign
     , elaborateRDesignWithGenerics
+    , elaborateRDesignWithGenericsPkgFiles
     , elaborateDesignState
     , elaborateRDesignState
     , elaborateRDesignStateWithGenerics
@@ -176,16 +177,48 @@ elaborateRDesignWithGenerics
     -> Map.Map AST.SrcSpan FilePath
     -> ElaboratedDesign
 elaborateRDesignWithGenerics optimize config mTopLevel topGenerics rdf resMap unitFilePaths =
-    fst
-        ( elaborateRDesignStateWithGenerics
-            optimize
-            config
-            mTopLevel
-            topGenerics
-            rdf
-            resMap
-            unitFilePaths
-        )
+    elaborateRDesignWithGenericsPkgFiles
+        optimize
+        config
+        mTopLevel
+        topGenerics
+        rdf
+        resMap
+        unitFilePaths
+        Map.empty
+
+-- | Elaborates a pre-resolved 'RAST.RDesignFile' with CLI generic overrides
+-- and a collision-free package-to-file mapping.
+elaborateRDesignWithGenericsPkgFiles
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> Map.Map Ident FilePath
+    -> ElaboratedDesign
+elaborateRDesignWithGenericsPkgFiles
+    optimize
+    config
+    mTopLevel
+    topGenerics
+    rdf
+    resMap
+    unitFilePaths
+    pkgFilePaths =
+        fst
+            ( elaborateRDesignStateWithGenericsPkgFiles
+                optimize
+                config
+                mTopLevel
+                topGenerics
+                rdf
+                resMap
+                unitFilePaths
+                pkgFilePaths
+            )
 
 -- | Internal elaboration entry point returning both 'ElaboratedDesign' and raw
 -- 'ElabState' (for white-box unit tests inspecting internal instance tables).
@@ -227,9 +260,38 @@ elaborateRDesignStateWithGenerics
     config
     mTopLevel
     topGenerics
-    (RAST.RDesignFile runits)
+    rdf
     resMap
     unitFilePaths =
+        elaborateRDesignStateWithGenericsPkgFiles
+            optimize
+            config
+            mTopLevel
+            topGenerics
+            rdf
+            resMap
+            unitFilePaths
+            Map.empty
+
+elaborateRDesignStateWithGenericsPkgFiles
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> Map.Map Ident FilePath
+    -> (ElaboratedDesign, ElabState)
+elaborateRDesignStateWithGenericsPkgFiles
+    optimize
+    config
+    mTopLevel
+    topGenerics
+    (RAST.RDesignFile runits)
+    resMap
+    unitFilePaths
+    pkgFilePaths =
         case res of
             Left err -> error $ "Elaboration failed:\n" ++ err
             Right () -> finalizeResult
@@ -291,6 +353,7 @@ elaborateRDesignStateWithGenerics
                                 , ueEntityCtxItems = entityCtxItems
                                 , ueArchCtxItems = archCtxItems
                                 , ueUnitFilePaths = unitFilePaths
+                                , uePkgFilePaths = pkgFilePaths
                                 }
                         )
                     . overNameEnv (\ne -> ne{neStaticEnv = Map.singleton "tool_type" simToolVal})

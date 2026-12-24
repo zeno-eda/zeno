@@ -82,6 +82,7 @@ module Zeno.Elaboration.Types
     , esArchCtxItems
     , esCompConfigs
     , esUnitFilePaths
+    , esPkgFilePaths
     , esProtectedBodies
     , esProtectedSubprogs
     , esProtectedInstances
@@ -408,6 +409,8 @@ data UnitEnvState = UnitEnvState
       -- ^ Component configurations.
     , ueUnitFilePaths :: !(Map.Map AST.SrcSpan FilePath)
       -- ^ Design unit source file mapping.
+    , uePkgFilePaths :: !(Map.Map AST.Ident FilePath)
+      -- ^ Lowercase package name to defining source file mapping.
     }
     deriving (Show)
 
@@ -873,6 +876,11 @@ esCompConfigs = ueCompConfigs . unitEnv
 esUnitFilePaths :: ElabState -> Map.Map AST.SrcSpan FilePath
 esUnitFilePaths = ueUnitFilePaths . unitEnv
 {-# INLINE esUnitFilePaths #-}
+
+-- | Lowercase package name to defining source file mapping.
+esPkgFilePaths :: ElabState -> Map.Map AST.Ident FilePath
+esPkgFilePaths = uePkgFilePaths . unitEnv
+{-# INLINE esPkgFilePaths #-}
 
 -- | Protected type bodies.
 esProtectedBodies :: ElabState -> Map.Map AST.Ident [AST.Located AST.Decl]
@@ -1870,6 +1878,7 @@ emptyState =
                 , ueArchCtxItems = Map.empty
                 , ueCompConfigs = Map.empty
                 , ueUnitFilePaths = Map.empty
+                , uePkgFilePaths = Map.empty
                 }
         , protectedEnv =
             ProtectedEnvState

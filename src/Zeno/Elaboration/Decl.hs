@@ -133,6 +133,7 @@ import Zeno.Elaboration.Types
     , esTracePaths
     , esTypeEnv
     , esUnitFilePaths
+    , esPkgFilePaths
     , insertGlobalObj
     , overNameEnv
     , recordRegMeta
@@ -1643,7 +1644,11 @@ elabPkgInstanceImpl pkgName gMap = do
     let lowerPkg = T.toLower pkgName
     case Map.lookup lowerPkg (esPackages s) of
         Just (L loc (RAST.RPackageDecl _ mGenerics decls)) -> do
-            let file = Map.findWithDefault "" loc (esUnitFilePaths s)
+            let file =
+                    Map.findWithDefault
+                        (Map.findWithDefault "" loc (esUnitFilePaths s))
+                        lowerPkg
+                        (esPkgFilePaths s)
                 oldPkgs = esPkgInsts s
                 oldEnv = esEnv s
                 oldProtBodies = esProtectedBodies s
@@ -1748,9 +1753,14 @@ elabPkgInstanceImpl pkgName gMap = do
                                         (esProtectedSubprogs st)
                                     )
                                     st
+                    let ownStaticEnv =
+                            Map.differenceWith
+                                (\newV oldV -> if newV == oldV then Nothing else Just newV)
+                                (neStaticEnv finalNe)
+                                (neStaticEnv baseNe)
                     return
                         PkgInstance
-                            { piStaticEnv = esStaticEnv finalState
+                            { piStaticEnv = ownStaticEnv
                             , piTypeEnv = renameMap (esTypeEnv finalState)
                             , piSubprogDefs =
                                 renameDefMap (Map.map (map tagPkg) (esSubprogDefs finalState))

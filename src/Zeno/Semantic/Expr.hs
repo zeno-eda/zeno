@@ -287,20 +287,23 @@ inferBinaryExpr op e1 e2 = do
                 st <- get
                 let isMatchOp = op `elem` [MatchEq, MatchNeq, MatchLt, MatchLe, MatchGt, MatchGe]
                 when (tf1 /= VUndefined && tf2 /= VUndefined) $ do
-                    when (not isMatchOp && isCharLitExpr e1 && isCharLitExpr e2) $ case stripExprAnnot
-                        e1 of
-                        ELit (LChar ch) -> do
-                            let key = T.pack ['\'', ch, '\'']
-                                enumSyms =
-                                    [ symType s
-                                    | s <- lookupSymbol key st
-                                    , symKind s == SKEnumLiteral
-                                    ]
-                                distinctTys = nub [nm | VEnum _ nm <- enumSyms]
-                            when (length distinctTys > 1)
-                                $ throwError
-                                $ "Ambiguous character literal comparison for '" ++ [ch] ++ "'"
-                        _ -> pure ()
+                    let charLitEnumNames expr = case stripExprAnnot expr of
+                            ELit (LChar ch) ->
+                                let key = T.pack ['\'', ch, '\'']
+                                 in nub
+                                        [ nm
+                                        | s <- lookupSymbol key st
+                                        , symKind s == SKEnumLiteral
+                                        , VEnum _ nm <- [symType s]
+                                        ]
+                            _ -> []
+                        commonCharEnums
+                            | not isMatchOp && isCharLitExpr e1 && isCharLitExpr e2 =
+                                [nm | nm <- charLitEnumNames e1, nm `elem` charLitEnumNames e2]
+                            | otherwise = []
+                    when (length commonCharEnums > 1)
+                        $ throwError
+                        $ "Ambiguous character literal comparison"
                     when (isMatchOp && (isNumericType t1 || isNumericType t2))
                         $ throwError
                         $ "Matching relational operator "
@@ -309,6 +312,11 @@ inferBinaryExpr op e1 e2 = do
                     let compat =
                             isCompatible (stSubtypes st) t1 t2
                                 || isCompatible (stSubtypes st) t2 t1
+                                || ( not isMatchOp
+                                        && isCharLitTy t1
+                                        && isCharLitTy t2
+                                        && not (null commonCharEnums)
+                                   )
                                 || ( isMatchOp
                                         && isCharLitTy t1
                                         && isCharLitTy t2

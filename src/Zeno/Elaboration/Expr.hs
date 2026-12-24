@@ -156,6 +156,7 @@ import Zeno.Elaboration.Utils
     , getProtectedTypeName
     , is1DVectorType
     , lookupIdent
+    , lookupPkgFilePath
     , mkRExpr
     , emitWithAccessDirection
     , nameToIdent
@@ -739,23 +740,50 @@ lowerIndexed binding base exprs = do
                 else do
                     (actualBaseIdx, boundsIdx, actualType, baseType) <- elabArrayAndBoundsReg base
                     s' <- get
-                    let foldBody (currIdx, currType, isOuter) idxExpr = withExpectedType Nothing $ do
-                            idxIdx <- mkRExpr idxExpr >>= elabRExpr
-                            let boundsReg = if isOuter then boundsIdx else currIdx
-                                fallbackTy = if isOuter then baseType else currType
-                            (baseValIdx, isDownto) <-
-                                resolveArrayBaseIndex boundsReg currType fallbackTy
-                            (effIdx, effBase, effDownto) <-
-                                normalizeAccessIndex fallbackTy boundsReg idxIdx baseValIdx isDownto
-                            destIdx <- allocMem
-                            emit (LoadArray currIdx effIdx effBase effDownto destIdx)
-                            let nextType = case currType of
-                                    ST.VArray (_ : constrs) et arrayName ->
-                                        if null constrs then et else ST.VArray constrs et arrayName
-                                    ST.VString _ _ ->
-                                        ST.VEnum (map AST.ELChar ['\NUL' .. '\DEL']) Nothing
-                                    _ -> currType
-                            return (destIdx, nextType, False)
+                    let indexEnumExpectedType (ST.VArray (ST.VIndexDiscrete rng : _) _ _) =
+                            rangeEnumType rng
+                        indexEnumExpectedType
+                            (ST.VArray (ST.VIndexUnconstrainedSubtype rng : _) _ _) =
+                                rangeEnumType rng
+                        indexEnumExpectedType (ST.VAccess inner _) =
+                            indexEnumExpectedType inner
+                        indexEnumExpectedType _ = Nothing
+                        rangeEnumType (ST.VRangeTo l r) =
+                            pickEnumTy (RAST.rExprType l) (RAST.rExprType r)
+                        rangeEnumType (ST.VRangeDownto l r) =
+                            pickEnumTy (RAST.rExprType l) (RAST.rExprType r)
+                        pickEnumTy a b = case (asConcreteEnum a, asConcreteEnum b) of
+                            (Just ty, _) -> Just ty
+                            (_, Just ty) -> Just ty
+                            _ -> Nothing
+                        asConcreteEnum ty@(ST.VEnum lits mNm)
+                            | length lits > 1 || isJust mNm = Just ty
+                        asConcreteEnum _ = Nothing
+                        foldBody (currIdx, currType, isOuter) idxExpr =
+                            withExpectedType (indexEnumExpectedType currType) $ do
+                                idxIdx <- mkRExpr idxExpr >>= elabRExpr
+                                let boundsReg = if isOuter then boundsIdx else currIdx
+                                    fallbackTy = if isOuter then baseType else currType
+                                (baseValIdx, isDownto) <-
+                                    resolveArrayBaseIndex boundsReg currType fallbackTy
+                                (effIdx, effBase, effDownto) <-
+                                    normalizeAccessIndex
+                                        fallbackTy
+                                        boundsReg
+                                        idxIdx
+                                        baseValIdx
+                                        isDownto
+                                destIdx <- allocMem
+                                emit (LoadArray currIdx effIdx effBase effDownto destIdx)
+                                let nextType = case currType of
+                                        ST.VArray (_ : constrs) et arrayName ->
+                                            if null constrs
+                                                then et
+                                                else ST.VArray constrs et arrayName
+                                        ST.VString _ _ ->
+                                            ST.VEnum (map AST.ELChar ['\NUL' .. '\DEL']) Nothing
+                                        _ -> currType
+                                return (destIdx, nextType, False)
                         fallbackIndexed = do
                             resPair <- foldM foldBody (actualBaseIdx, actualType, True) exprs
                             let (resIdx, resType, _) = resPair
@@ -763,7 +791,10 @@ lowerIndexed binding base exprs = do
                     case (exprs, Map.lookup actualBaseIdx (esSignalStructure s')) of
                         ([idxExpr], _)
                             | Just (_, _, elemType) <- soaRecordArrayInfo actualType -> do
-                                idxIdx <- mkRExpr idxExpr >>= withExpectedType Nothing . elabRExpr
+                                idxIdx <-
+                                    mkRExpr idxExpr
+                                        >>= withExpectedType (indexEnumExpectedType actualType)
+                                            . elabRExpr
                                 (baseValIdx, isDownto) <-
                                     resolveArrayBaseIndex actualBaseIdx actualType actualType
                                 let mSlots = typeSlotCount elemType
@@ -1851,15 +1882,38 @@ lowerBinaryR binding op left right = do
                             , concatOperandExpectedType mOuterDeref mLeftDeref right
                             )
                     else
-                        let lExp' = case (relLeftExp, isRelOp, isLitExpr left, isLitExpr right, mRightType) of
-                                (Just t, _, _, _, _) -> Just t
-                                (Nothing, True, True, False, Right rt) -> Just rt
+                        let isCharLitRExpr e = case RAST.rExprDesc e of
+                                RAST.RLit (AST.LChar _) -> True
+                                _ -> False
+                            isMatchOp' =
+                                op
+                                    `elem` [ AST.MatchEq
+                                           , AST.MatchNeq
+                                           , AST.MatchLt
+                                           , AST.MatchLe
+                                           , AST.MatchGt
+                                           , AST.MatchGe
+                                           ]
+                            isBothCharLits =
+                                isRelOp
+                                    && not isMatchOp'
+                                    && isCharLitRExpr left
+                                    && isCharLitRExpr right
+                            charEnumTy =
+                                ST.VEnum (map AST.ELChar ['\NUL' .. '\DEL']) (Just "character")
+                            lExp' = case (isBothCharLits, relLeftExp, isRelOp, isLitExpr left, isLitExpr right, mRightType) of
+                                (True, _, _, _, _, _) -> Just charEnumTy
+                                (_, Just t, _, _, _, _) -> Just t
+                                (_, Nothing, True, True, False, Right rt) -> Just rt
                                 _ -> Nothing
-                         in return (lExp', Nothing)
+                            rExp' = if isBothCharLits then Just charEnumTy else Nothing
+                         in return (lExp', rExp')
             (idxL, idxR) <- withExpectedType Nothing $ do
                 lIdx <- withExpectedType lExp (elabRExpr left)
                 rIdx <-
-                    if op == AST.EqOp || op == AST.Neq || (isRelOp && isLitExpr right)
+                    if isJust rExp
+                        then withExpectedType rExp (elabRExpr right)
+                        else if op == AST.EqOp || op == AST.Neq || (isRelOp && isLitExpr right)
                         then do
                             leftType <- case mLeftType of
                                 Right lt -> return lt
@@ -2716,9 +2770,22 @@ lowerCall binding subprogName gActuals pActuals =
                                                                 s'
                                                             )
                                                         curExp <- gets esExpectedType
+                                                        let mCalleeFile =
+                                                                lookupPkgFilePath
+                                                                    curState
+                                                                    (rsdPackage resolvedDef)
                                                         compiled <-
-                                                            local (\e -> e{eePkgCtx = mPkgTag}) $
-                                                                compileSubprogram
+                                                            local
+                                                                ( \e ->
+                                                                    e
+                                                                        { eePkgCtx = mPkgTag
+                                                                        , eeFilePath =
+                                                                            fromMaybe
+                                                                                (eeFilePath e)
+                                                                                mCalleeFile
+                                                                        }
+                                                                )
+                                                                $ compileSubprogram
                                                                     spec
                                                                     genericsMap
                                                                     actualTypes

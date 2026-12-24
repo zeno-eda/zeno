@@ -76,6 +76,7 @@ import Zeno.Elaboration.Utils
     , isBitType
     , isFlatRecordTarget
     , lookupIdent
+    , lookupPkgFilePath
     , matchChoice
     , mkRExpr
     , emitWithAccessDirection
@@ -1840,9 +1841,22 @@ lowerUserCallStmt subprogName gActuals pActuals =
                                             setEsSubprogIR
                                                 (Map.insert cacheKey stub (esSubprogIR s'))
                                                 s'
+                                        let mCalleeFile =
+                                                lookupPkgFilePath
+                                                    curState
+                                                    (rsdPackage resolvedDef)
                                         compiled <-
-                                            local (\e -> e{eePkgCtx = mPkgTag}) $
-                                                compileSubprogram
+                                            local
+                                                ( \e ->
+                                                    e
+                                                        { eePkgCtx = mPkgTag
+                                                        , eeFilePath =
+                                                            fromMaybe
+                                                                (eeFilePath e)
+                                                                mCalleeFile
+                                                        }
+                                                )
+                                                $ compileSubprogram
                                                     spec
                                                     effGenericsMap
                                                     actualTypes

@@ -68,6 +68,7 @@ module Zeno.Elaboration.Utils
 
       -- * Package Context & Symbol Lookups
     , ensurePackageElaborated
+    , lookupPkgFilePath
     , withPackageContext
     , lookupIdent
     , getRootSignal
@@ -219,6 +220,7 @@ import Zeno.Elaboration.Types
     , esSubtypes
     , esTypeEnv
     , esUnitFilePaths
+    , esPkgFilePaths
     , gatherInstrs
     , overCacheState
     , overNameEnv
@@ -443,10 +445,7 @@ elabProtectedTypeCall s subprogName spec gActuals pActuals rdecls rstmts = do
                         , rsdSpec d == spec
                         , Just pkg <- [rsdPackage d]
                         ]
-                mMethodFile = do
-                    pkg <- mMethodPkg
-                    AST.L unitLoc _ <- Map.lookup (T.toLower pkg) (esPackages s)
-                    Map.lookup unitLoc (esUnitFilePaths s)
+                mMethodFile = lookupPkgFilePath s mMethodPkg
                 mMethodLoc = case (rdecls, rstmts) of
                     (AST.L l _ : _, _) -> Just l
                     (_, AST.L l _ : _) -> Just l
@@ -643,6 +642,17 @@ lookupIdent name = do
         Nothing -> case Map.lookup (T.toLower name) (esStaticEnv s) of
             Just val -> emitConst val
             Nothing -> throwError $ "Identifier not found during elaboration: " ++ T.unpack name
+
+-- | Look up the source file path for a package name in 'ElabState'.
+lookupPkgFilePath :: ElabState -> Maybe AST.Ident -> Maybe FilePath
+lookupPkgFilePath s mPkg = do
+    pkg <- mPkg
+    let lowerPkg = T.toLower pkg
+    case Map.lookup lowerPkg (esPkgFilePaths s) of
+        Just f -> Just f
+        Nothing -> do
+            AST.L unitLoc _ <- Map.lookup lowerPkg (esPackages s)
+            Map.lookup unitLoc (esUnitFilePaths s)
 
 -- | Ensure that a package is elaborated and instantiated before use.
 ensurePackageElaborated :: MonadElaborate m => AST.Name -> m ()

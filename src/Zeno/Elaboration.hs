@@ -26,8 +26,7 @@ import qualified Data.Map.Strict as Map
 import Zeno.Elaboration.Elaborator
     ( elaborateDesign
     , elaborateDesignWithMap
-    , elaborateRDesign
-    , elaborateRDesignWithGenerics
+    , elaborateRDesignWithGenericsPkgFiles
     , parseGenericOverrideArg
     )
 import Zeno.Elaboration.IR
@@ -43,13 +42,15 @@ elaborate
     -> AnalyzedDesign
     -> ElaboratedDesign
 elaborate optimize config mTopLevel analyzed =
-    elaborateRDesign
+    elaborateRDesignWithGenericsPkgFiles
         optimize
         config
         mTopLevel
+        []
         (adRDesignFile analyzed)
         (adResolutions analyzed)
         (adUnitFilePaths analyzed)
+        (adPkgFilePaths analyzed)
 
 -- | Elaborate an 'AnalyzedDesign' into an 'ElaboratedDesign' with CLI generic overrides.
 elaborateWithGenerics
@@ -60,7 +61,7 @@ elaborateWithGenerics
     -> AnalyzedDesign
     -> ElaboratedDesign
 elaborateWithGenerics optimize config mTopLevel topGenerics analyzed =
-    elaborateRDesignWithGenerics
+    elaborateRDesignWithGenericsPkgFiles
         optimize
         config
         mTopLevel
@@ -68,6 +69,7 @@ elaborateWithGenerics optimize config mTopLevel topGenerics analyzed =
         (adRDesignFile analyzed)
         (adResolutions analyzed)
         (adUnitFilePaths analyzed)
+        (adPkgFilePaths analyzed)
 
 -- | Compatibility alias for 'elaborateDesignWithMap'.
 elaborateWithMap
