@@ -9,7 +9,7 @@
 - **Two execution modes:**
   - **Bytecode VM (`--backend vm`, default):** Fast edit-compile-run turnaround with full mixed-signal and SPICE-class analysis support.
   - **Native C99 (`--backend c`):** Ahead-of-time C99 code generation compiled via your system C compiler (`gcc`/`clang`/`cc`) for high-throughput or standalone `-o` simulation executables, with `VHPIDIRECT` FFI (`--vhpi`).
-- **Batteries included:** All 29 `std` and `ieee` packages (including `fixed_pkg`, `float_pkg`, and AMS physical disciplines) are built directly into the binary.
+- **Batteries included:** All 29 `std` and `ieee` packages (including `fixed_pkg`, `float_pkg`, and AMS physical disciplines) are built directly into the binary, with support for the [OSVVM](https://github.com/OSVVM/OSVVM) verification library.
 - **Built-in FST waveforms:** Pure-Haskell/C99 Fast Signal Trace (`.fst`) waveform output compatible with GTKWave and Surfer (no external `zlib` needed).
 - **SPICE-class analog & post-processing analyses:** Small-signal AC (`--ac`), DC sweep (`--dc`), DC transfer function (`--tf`), transient FFT (`--fft`), and automated waveform measurements (`--meas-*`), validated against Ngspice ([spice/README.md](spice/README.md)).
 

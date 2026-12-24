@@ -2,7 +2,7 @@
 %bcond tests 1
 
 Name:           zeno
-Version:        0.3.0.0
+Version:        0.4.0.0
 Release:        1%{?dist}
 Summary:        VHDL-2019 and VHDL-AMS discrete-event and continuous-time simulator
 
@@ -61,6 +61,12 @@ install -Dpm 0644 doc/zeno.1 %{buildroot}%{_mandir}/man1/zeno.1
 %{_mandir}/man1/zeno.1*
 
 %changelog
+* Thu Dec 24 2026 Tom Dixon <tomgdixon@gmail.com> - 0.4.0.0-1
+- Add CLI generic overrides (-g / --generic) and std.env.stop/finish exit-code propagation
+- Add OSVVM compatibility fixes across elaboration, VM, and C backends
+- Add missing std/ieee library routines including 2-argument to_string(real, digits)
+- Fix package scoping, enum literal shadowing, deallocate, character comparisons, and collision-free package file paths
+
 * Mon Dec 21 2026 Tom Dixon <tomgdixon@gmail.com> - 0.3.0.0-1
 - Add native macOS (arm64) and Windows (x86_64) support for VM and C backends
 - Fix Clang -Wunused-function on single-TU C builds, Windows traj.dat handle leak, and unused g_reg_loc on 0-signal designs

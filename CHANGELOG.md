@@ -5,7 +5,7 @@ All notable changes to Zeno are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to the [Haskell Package Versioning Policy (PVP)](https://pvp.haskell.org/).
 
-## [Unreleased]
+## [0.4.0.0] — 2026-12-24
 
 ### Added
 - **CLI Generic Overrides (`-g` / `--generic`):**
@@ -13,8 +13,34 @@ and this project adheres to the [Haskell Package Versioning Policy (PVP)](https:
   - Supports case-insensitive matching, last-override-wins deduplication, unknown-generic elaboration errors, full VHDL expression parsing via `parseExprText`, and unquoted values for `string` generics (e.g., VUnit `runner_cfg`).
 - **`std.env.stop(status)` / `finish(status)` Exit-Code Propagation:**
   - Both `--backend vm` and `--backend c` now exit with the non-zero integer status supplied to `std.env.stop(status)` or `std.env.finish(status)`. Calling `stop(0)` / `finish(0)` preserves non-zero failure status if an assertion error/failure occurred.
-- **Unit Tests:**
-  - Added `test/CLITest.hs` covering generic argument parsing, typed/dedup/unquoted-string generic overrides, unknown-generic errors, and VM/C exit-code propagation.
+- **OSVVM Compatibility & Standard Library Additions:**
+  - Verified full 47-file OSVVM semantic analysis along with OSVVM demos and package smoke tests (`scripts/run_osvvm_tests.sh`, 17/17 passing on VM).
+  - Added missing `std` and `ieee` declarations/bodies (`math_real`, `numeric_std`, `numeric_std_unsigned`, `std_logic_1164`, and `textio`).
+  - Added 2-argument `to_string(value: real; digits: natural)` across `std.env`, implicit `std.standard` resolution, VM backend, and C99 backend.
+- **Tests & Documentation:**
+  - Updated `doc/zeno.1` and user documentation for `-g` / `--generic` flags.
+  - Added `test/CLITest.hs`, `[pkgFilePathsNoSpanCollision]` in `test/LibraryTest.hs`, and VHDL regression tests covering OSVVM patterns, scoping, `deallocate`, `to_string`, character/enum comparisons, and protected types.
+
+### Changed
+- Standardized remaining source/test license headers to Apache-2.0 to remove BSD-3 ambiguities.
+- Updated `AST.Concat` type inference to strip fixed LHS ranges so expressions like `s'reverse_range` do not bake in the left operand's length.
+
+### Fixed
+- **Scoping & Protected Types:**
+  - Fixed ambiguous cross-package scoping and entity `use`-clause scoping.
+  - Evaluated protected-type method actuals in the caller's subprogram/protected-type scope instead of the callee's sibling method scope.
+  - Preserved `csNextSubprogId` across `speculate` rollbacks to prevent `SubprogId` collisions overwriting compiled subprograms.
+  - Fixed package-body protected-type isolation, forward subprogram stubs, and shared-variable/parameter collisions.
+  - Fixed `deallocate` dispatch when a protected type defines a method named `Deallocate`.
+- **Enums, Strings & Literals:**
+  - Fixed `piStaticEnv` leaking inherited `std.standard` enum literals and overwriting `AlertLogPkg.AlertType` (`FAILURE`, `ERROR`, `WARNING`) under `OsvvmContext`; propagated discrete enum index types as `eeExpectedType` during array indexing.
+  - Fixed `to_string(slv)` emitting control characters instead of spaces, `to_string(std_logic)` formatting as `"true"`, and `concatValues` packing ASCII strings into `VLogicVector` when concatenated with logic literals like `"0"`.
+  - Fixed relational literal type propagation and enabled unambiguous untyped character literal comparisons (`'A' < 'a'`, etc.) with `character` ordinal semantics on VM and C backends.
+- **Diagnostics:**
+  - Replaced `SrcSpan`-only package file lookups with a collision-free package-name-to-file map (`pdPkgFilePaths` / `adPkgFilePaths` / `uePkgFilePaths`), fixing misattributed file paths in cross-package protected-type method errors.
+- **VM & C Backends:**
+  - Fixed `mod`/`rem` on `VTime`, static `integer'high`/`integer'low`, null dynamic slices, `StoreSlice` on GC heap references, slice-on-access bounds/direction handling, SoA/AoS coercion, protected-method coroutine writebacks, `std.textio.write` overload selection, large runtime array allocation, premature stop in C backend, and C backend infinite recursion.
+  - Fixed `--ascii-wave` missing `Value` constructors.
 
 ## [0.3.0.0] — 2026-12-21
 
