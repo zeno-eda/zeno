@@ -380,7 +380,7 @@ formatValue (VHeapRef h) = if h == 0 then "null" else "heapref(" ++ show h ++ ")
 formatValue (VFile f) = "file(" ++ show f ++ ")"
 formatValue (VTime t) = show t ++ " fs"
 formatValue (VBitVector bs) = map (\w -> if w /= 0 then '1' else '0') (BS.unpack bs)
-formatValue (VLogicVector bs) = formatValue (VArray (map (VEnum . fromIntegral) (BS.unpack bs)))
+formatValue (VLogicVector bs) = map (stdLogicToChar . fromIntegral) (BS.unpack bs)
 formatValue v = show v
 
 -- | Generic helper for radix (hex/octal) vector parsing.

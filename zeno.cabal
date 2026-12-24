@@ -1,5 +1,5 @@
 name:                zeno
-version:             0.3.0.0
+version:             0.4.0.0
 synopsis:            VHDL-AMS simulator in Haskell
 description:         A clean-room implementation of VHDL-2019 (with AMS extensions) written in Haskell
 license:             Apache-2.0
@@ -195,6 +195,7 @@ test-suite zeno-test
                      , MeasTest
                      , TFTest
                      , LibraryTest
+                     , CLITest
   build-depends:       base >=4.7 && <5
                      , text >=1.2 && <3
                      , containers >=0.6 && <0.9

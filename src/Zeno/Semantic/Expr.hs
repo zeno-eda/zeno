@@ -187,16 +187,19 @@ inferCallExpr name args = do
                         else pure $ RExpr VUndefined BindNone (RFuncCall name [] rargs)
         _ -> pure $ RExpr VUndefined BindNone (RFuncCall name [] rargs)
 
--- | Refine an ambiguous operand in a relational comparison using the peer's type.
+-- | Refine an ambiguous operand in a binary expression using the peer's type.
 refineRelOperand :: VType -> Expr -> RExpr -> Analyzer RExpr
 refineRelOperand VUndefined _ re = pure re
 refineRelOperand peerTy targetE re = case stripExprAnnot targetE of
     EName name -> do
         syms <- resolveName resolveSubtype name
         st <- get
-        let hasMatch =
+        let candType s = case symKind s of
+                SKSubprogram _ ps (Just r) | all (\(_, _, hd) -> hd) ps -> r
+                _ -> symType s
+            hasMatch =
                 length syms > 1
-                    && any (isCompatible (stSubtypes st) peerTy . symType) syms
+                    && any (isCompatible (stSubtypes st) peerTy . candType) syms
         if hasMatch
             then do
                 ty' <- checkType peerTy targetE
@@ -240,11 +243,32 @@ inferBinaryExpr op e1 e2 = do
             && op `elem` [Add, Sub, Mul, Div, Mod, Rem, Pow, Sll, Srl, Sla, Sra, Rol, Ror]
         )
         $ throwError "Null literal cannot be used with arithmetic or shift operators"
-    res <- resolveOverloadByTypes (resolveName resolveSubtype) Nothing (NSimple opIdent) [t1, t2]
+    res0 <- resolveOverloadByTypes (resolveName resolveSubtype) Nothing (NSimple opIdent) [t1, t2]
+    (re1Final, re2Final, res) <- case res0 of
+        Right _ -> pure (re1, re2, res0)
+        Left _
+            | not isRelOp && op /= Concat -> do
+                r2' <- refineRelOperand t1 e2 re2
+                r1' <- refineRelOperand (rExprType r2') e1 re1
+                let t1' = rExprType r1'
+                    t2' = rExprType r2'
+                if (t1', t2') /= (t1, t2)
+                    then do
+                        res' <-
+                            resolveOverloadByTypes
+                                (resolveName resolveSubtype)
+                                Nothing
+                                (NSimple opIdent)
+                                [t1', t2']
+                        pure (r1', r2', res')
+                    else pure (re1, re2, res0)
+            | otherwise -> pure (re1, re2, res0)
+    let tf1 = rExprType re1Final
+        tf2 = rExprType re2Final
     case res of
         Right m
             | SKSubprogram _ _ (Just ret) <- symKind m ->
-                pure (RExpr ret (BindSymbol m) (RBinary op re1 re2))
+                pure (RExpr ret (BindSymbol m) (RBinary op re1Final re2Final))
         _
             | op
                 `elem` [ EqOp
@@ -262,21 +286,24 @@ inferBinaryExpr op e1 e2 = do
                        ] -> do
                 st <- get
                 let isMatchOp = op `elem` [MatchEq, MatchNeq, MatchLt, MatchLe, MatchGt, MatchGe]
-                when (t1 /= VUndefined && t2 /= VUndefined) $ do
-                    when (not isMatchOp && isCharLitExpr e1 && isCharLitExpr e2) $ case stripExprAnnot
-                        e1 of
-                        ELit (LChar ch) -> do
-                            let key = T.pack ['\'', ch, '\'']
-                                enumSyms =
-                                    [ symType s
-                                    | s <- lookupSymbol key st
-                                    , symKind s == SKEnumLiteral
-                                    ]
-                                distinctTys = nub [nm | VEnum _ nm <- enumSyms]
-                            when (length distinctTys > 1)
-                                $ throwError
-                                $ "Ambiguous character literal comparison for '" ++ [ch] ++ "'"
-                        _ -> pure ()
+                when (tf1 /= VUndefined && tf2 /= VUndefined) $ do
+                    let charLitEnumNames expr = case stripExprAnnot expr of
+                            ELit (LChar ch) ->
+                                let key = T.pack ['\'', ch, '\'']
+                                 in nub
+                                        [ nm
+                                        | s <- lookupSymbol key st
+                                        , symKind s == SKEnumLiteral
+                                        , VEnum _ nm <- [symType s]
+                                        ]
+                            _ -> []
+                        commonCharEnums
+                            | not isMatchOp && isCharLitExpr e1 && isCharLitExpr e2 =
+                                [nm | nm <- charLitEnumNames e1, nm `elem` charLitEnumNames e2]
+                            | otherwise = []
+                    when (length commonCharEnums > 1)
+                        $ throwError
+                        $ "Ambiguous character literal comparison"
                     when (isMatchOp && (isNumericType t1 || isNumericType t2))
                         $ throwError
                         $ "Matching relational operator "
@@ -285,6 +312,11 @@ inferBinaryExpr op e1 e2 = do
                     let compat =
                             isCompatible (stSubtypes st) t1 t2
                                 || isCompatible (stSubtypes st) t2 t1
+                                || ( not isMatchOp
+                                        && isCharLitTy t1
+                                        && isCharLitTy t2
+                                        && not (null commonCharEnums)
+                                   )
                                 || ( isMatchOp
                                         && isCharLitTy t1
                                         && isCharLitTy t2
@@ -342,9 +374,12 @@ inferBinaryExpr op e1 e2 = do
                         throwError "Arithmetic operator Mul is not defined for operand types"
                 when (op == Pow && not (isIntLike t2)) $
                     throwError "Exponent of '**' operator must be an integer"
-                when (op `elem` [Mod, Rem] && not (isIntLike t1 && isIntLike t2))
+                when
+                    ( op `elem` [Mod, Rem]
+                        && not ((isIntLike t1 && isIntLike t2) || (isPhysTy t1 && isPhysTy t2))
+                    )
                     $ throwError
-                    $ "Operator " ++ show op ++ " requires integer operands"
+                    $ "Operator " ++ show op ++ " requires integer or physical operands"
                 when
                     ( op `elem` [Sll, Srl, Sla, Sra, Rol, Ror]
                         && (not (isArrOrStr t1) || not (isIntLike t2))
@@ -367,6 +402,7 @@ inferBinaryExpr op e1 e2 = do
                             (VArray{}, _) -> t1
                             (_, VArray{}) -> t2
                             _ -> if isCharLitTy t1 then t2 else t1
+                        | op `elem` [Mod, Rem] && isPhysTy t1 && isPhysTy t2 = t1
                         | otherwise = VUndefined
                 pure (RExpr resTy BindNone (RBinary op re1 re2))
             | otherwise -> pure (RExpr VUndefined BindNone (RBinary op re1 re2))
@@ -880,9 +916,15 @@ checkIntRange :: Maybe Ident -> VRange -> Integer -> Analyzer ()
 checkIntRange _ _ val
     | val < -9223372036854775808 || val > 9223372036854775807 =
         throwError $ "Integer literal " ++ show val ++ " overflows 64-bit signed integer range"
-checkIntRange (Just "integer") vr _
+checkIntRange (Just "integer") vr val
     | Just (lo, hi) <- extractRangeBounds vr
     , (lo == -2147483648 || lo == -2147483647) && hi == 2147483647 =
+        pure ()
+    | Just (0, 2147483647) <- extractRangeBounds vr
+    , val >= 0 =
+        pure ()
+    | Just (1, 2147483647) <- extractRangeBounds vr
+    , val > 0 =
         pure ()
 checkIntRange (Just "natural") _ val
     | val < 0 = throwError $ "Integer value " ++ show val ++ " is negative, outside natural range"

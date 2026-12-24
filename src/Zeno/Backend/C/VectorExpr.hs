@@ -915,6 +915,8 @@ emitVectorInstr plan mode = \case
                 let sv = emitReadI64 plan mode sIdx
                     ev = emitReadI64 plan mode eIdx
                     bv = emitReadI64 plan mode bIdx
+                    nullCond =
+                        if slDw then "(_z_sv < _z_ev)" else "(_z_sv > _z_ev)"
                     binds =
                         "int64_t _z_sv = ("
                             <> sv
@@ -922,15 +924,17 @@ emitVectorInstr plan mode = \case
                             <> ev
                             <> "), _z_bv = ("
                             <> bv
-                            <> "); (void)_z_ev; int64_t _z_as = "
+                            <> "); int64_t _z_as = "
                             <> (if arrDw then "(_z_bv - _z_sv)" else "(_z_sv - _z_bv)")
                             <> "; "
                             <> if arrDw == slDw
-                                then "int32_t _z_st = 1; "
+                                then "int32_t _z_st = (" <> nullCond <> " ? 0 : 1); "
                                 else
                                     "int64_t _z_ae = "
                                         <> (if arrDw then "(_z_bv - _z_ev)" else "(_z_ev - _z_bv)")
-                                        <> "; int32_t _z_st = ((_z_ae >= _z_as) ? 1 : -1); "
+                                        <> "; int32_t _z_st = ("
+                                        <> nullCond
+                                        <> " ? 0 : ((_z_ae >= _z_as) ? 1 : -1)); "
                  in SliceBoundsInfo binds "_z_as" "_z_st" "_z_sv" "_z_ev" "_z_bv" arrDw slDw
 
         emitVecUnOp op kind width src dest = case op of

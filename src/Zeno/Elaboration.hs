@@ -10,9 +10,11 @@
 module Zeno.Elaboration
     ( -- * Stage 3 Entry Points
       elaborate
+    , elaborateWithGenerics
     , elaborateWithMap
     , elaborateDesign
     , optimizeElaboratedDesign
+    , parseGenericOverrideArg
 
       -- * Public IR, Elaborated Design, and AMS Descriptors
     , module Zeno.Elaboration.IR
@@ -21,7 +23,12 @@ where
 
 import qualified Data.Map.Strict as Map
 
-import Zeno.Elaboration.Elaborator (elaborateDesign, elaborateDesignWithMap, elaborateRDesign)
+import Zeno.Elaboration.Elaborator
+    ( elaborateDesign
+    , elaborateDesignWithMap
+    , elaborateRDesignWithGenericsPkgFiles
+    , parseGenericOverrideArg
+    )
 import Zeno.Elaboration.IR
 import Zeno.Frontend (DesignFile, Ident, SrcSpan)
 import Zeno.Optimization (optimizeElaboratedDesign)
@@ -35,13 +42,34 @@ elaborate
     -> AnalyzedDesign
     -> ElaboratedDesign
 elaborate optimize config mTopLevel analyzed =
-    elaborateRDesign
+    elaborateRDesignWithGenericsPkgFiles
         optimize
         config
         mTopLevel
+        []
         (adRDesignFile analyzed)
         (adResolutions analyzed)
         (adUnitFilePaths analyzed)
+        (adPkgFilePaths analyzed)
+
+-- | Elaborate an 'AnalyzedDesign' into an 'ElaboratedDesign' with CLI generic overrides.
+elaborateWithGenerics
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> AnalyzedDesign
+    -> ElaboratedDesign
+elaborateWithGenerics optimize config mTopLevel topGenerics analyzed =
+    elaborateRDesignWithGenericsPkgFiles
+        optimize
+        config
+        mTopLevel
+        topGenerics
+        (adRDesignFile analyzed)
+        (adResolutions analyzed)
+        (adUnitFilePaths analyzed)
+        (adPkgFilePaths analyzed)
 
 -- | Compatibility alias for 'elaborateDesignWithMap'.
 elaborateWithMap

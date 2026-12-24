@@ -27,6 +27,7 @@ module Zeno.Elaboration.Decl
 
       -- * Context and Structural Helpers
     , walkUseClause
+    , applyCtxItems
     , importPkgInst
     , importAllPkgInsts
     , elabInterfaceDecl
@@ -43,7 +44,7 @@ import Control.Monad.Reader (ask, local)
 import Control.Monad.State.Strict (MonadState, get, gets, modify')
 import Data.Foldable (forM_, mapM_)
 import qualified Data.IntMap.Strict as IM
-import Data.List (foldl', tails, transpose)
+import Data.List (foldl', partition, tails, transpose)
 import qualified Data.Map.Strict as Map
 import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Set as Set
@@ -74,6 +75,7 @@ import Zeno.Elaboration.Intrinsics (vtypeToTraceType)
 import Zeno.Elaboration.Overload
     ( extractSubprogDefsM
     , resolveRSubprogDef
+    , resolveSubprogDef
     )
 import Zeno.Elaboration.Types
     ( AcSourceDesc (..)
@@ -99,6 +101,7 @@ import Zeno.Elaboration.Types
     , esBranches
     , esCompConfigs
     , esConfigs
+    , esContexts
     , esEntities
     , esEnv
     , esFileInfos
@@ -112,7 +115,9 @@ import Zeno.Elaboration.Types
     , esPackageBodies
     , esPackages
     , esPkgInsts
+    , ProtectedLocalEnv (..)
     , esProtectedBodies
+    , esProtectedEnvs
     , esProtectedInstances
     , esProtectedSubprogs
     , esQuantities
@@ -128,6 +133,7 @@ import Zeno.Elaboration.Types
     , esTracePaths
     , esTypeEnv
     , esUnitFilePaths
+    , esPkgFilePaths
     , insertGlobalObj
     , overNameEnv
     , recordRegMeta
@@ -137,6 +143,7 @@ import Zeno.Elaboration.Types
     , setEsBranches
     , setEsCompConfigs
     , setEsConfigs
+    , setEsContexts
     , setEsEntities
     , setEsEnv
     , setEsFileInfos
@@ -149,6 +156,7 @@ import Zeno.Elaboration.Types
     , setEsPackages
     , setEsPkgInsts
     , setEsProtectedBodies
+    , setEsProtectedEnvs
     , setEsProtectedInstances
     , setEsProtectedSubprogs
     , setEsQuantities
@@ -475,6 +483,7 @@ lowerConstDecl idents subtype (Just rexpr) = do
                                 ne
                                     { neObjTypes = Map.insert lowerName vtype (neObjTypes ne)
                                     , neEnv = Map.insert lowerName idx (neEnv ne)
+                                    , neStaticEnv = Map.delete lowerName (neStaticEnv ne)
                                     }
                         )
                         s
@@ -511,9 +520,22 @@ lowerSubprogBody
     :: MonadElaborate m => SubprogSpec -> [Located RAST.RDecl] -> [Located RAST.RSeqStmt] -> m ()
 lowerSubprogBody spec decls stmts = do
     let name = designatorToIdent (case spec of ProcSpec n _ _ -> n; FuncSpec _ n _ _ _ _ -> n)
+        lowerName = T.toLower name
     resolved <- resolveRSubprogDef spec decls stmts
     modify' $ \s ->
-        setEsSubprogDefs (upsertSubprogDef (T.toLower name) resolved (esSubprogDefs s)) s
+        let aliasKeys =
+                [ aliasName
+                | (aliasName, targetName) <- Map.toList (neAliases (nameEnv s))
+                , T.toLower (nameToIdent targetName) == lowerName
+                ]
+            updateExistingAlias m k = case Map.lookup k m of
+                Just existing
+                    | any (`sameSubprogProfile` resolved) existing ->
+                        upsertSubprogDef k resolved m
+                _ -> m
+            defs0 = upsertSubprogDef lowerName resolved (esSubprogDefs s)
+            defs' = foldl' updateExistingAlias defs0 aliasKeys
+         in setEsSubprogDefs defs' s
 
 -- | Compare two resolved subprogram definitions by kind, lowercase name,
 -- arity, and elaborated formal/return types (ignoring source 'SrcSpan's).
@@ -561,32 +583,80 @@ upsertSubprogDef key newDef = Map.insertWith (\_ -> merge) key [newDef]
 
 -- | Lower an alias declaration.
 lowerAliasDecl :: MonadElaborate m => Name -> Maybe SubtypeInd -> Name -> m ()
-lowerAliasDecl name mSubtype target = do
-    ident <- case name of
-        NSimple i -> return i
-        _ -> throwError $ "Unsupported alias designator: " ++ show name
-    (idx, targetType, cls) <- resolveNameInfo target
-    vtype <- case mSubtype of
-        Just sub -> elabSubtypeInd sub
-        Nothing -> return targetType
-    env <- ask
-    resolvedTarget <- resolveAliasTarget target
-    let lowerName = T.toLower ident
-        fullName = map T.toLower (eePath env ++ [lowerName])
-        keepReg = not (isComplexName resolvedTarget)
-    modify' $ \s' ->
-        overNameEnv
-            ( \ne ->
-                let ne1 =
-                        ne
-                            { neEnv =
-                                if keepReg then Map.insert lowerName idx (neEnv ne) else neEnv ne
-                            , neAliases = Map.insert lowerName target (neAliases ne)
-                            , neObjTypes = Map.insert lowerName vtype (neObjTypes ne)
-                            }
-                 in if keepReg then insertGlobalObj fullName (idx, vtype, cls) ne1 else ne1
-            )
-            s'
+lowerAliasDecl name mSubtype target
+    | NSignature baseName _ <- stripNameAnnotRec target = do
+        ident <- case stripNameAnnotRec name of
+            NSimple i -> return i
+            _ -> throwError $ "Unsupported alias designator: " ++ show name
+        let lowerName = T.toLower ident
+            baseLower = T.toLower (nameToIdent baseName)
+        -- Avoid self-referencing alias / subprogEnv cycles such as
+        -- `alias to_string is std.standard.to_string [...]`.
+        unless (lowerName == baseLower) $
+            modify' $ overNameEnv $ \ne ->
+                let ne1 = ne{neAliases = Map.insert lowerName baseName (neAliases ne)}
+                 in case Map.lookup baseLower (neSubprogDefs ne) of
+                        Just defs ->
+                            ne1
+                                { neSubprogDefs =
+                                    Map.insertWith (++) lowerName defs (neSubprogDefs ne)
+                                }
+                        Nothing ->
+                            ne1{neSubprogEnv = Map.insert lowerName baseLower (neSubprogEnv ne)}
+    | otherwise = do
+        ident <- case stripNameAnnotRec name of
+            NSimple i -> return i
+            _ -> throwError $ "Unsupported alias designator: " ++ show name
+        (idx, targetType, cls) <- resolveNameInfo target
+        vtype <- case mSubtype of
+            Just sub -> elabSubtypeInd sub
+            Nothing -> return targetType
+        env <- ask
+        resolvedTarget <- resolveAliasTarget target
+        s0 <- get
+        let lowerName = T.toLower ident
+            targetLower = T.toLower (nameToIdent resolvedTarget)
+            fullName = map T.toLower (eePath env ++ [lowerName])
+            -- Distinguish real negative subprogram-local indices (present in esEnv)
+            -- from the -1 sentinel returned for esStaticEnv constants.
+            isRealReg =
+                not (isComplexName resolvedTarget)
+                    && (idx >= 0 || Map.member targetLower (esEnv s0))
+            mStaticTarget =
+                if not isRealReg && not (isComplexName resolvedTarget)
+                    then Map.lookup targetLower (esStaticEnv s0)
+                    else Nothing
+        (finalIdx, keepReg) <- case mStaticTarget of
+            Just staticVal -> do
+                actualVt <- derefTypeM vtype
+                let slots = typeSlotCount actualVt
+                aliasIdx <- allocMemN slots
+                storeInitialValue aliasIdx vtype staticVal
+                recordRegMeta aliasIdx vtype
+                return (aliasIdx, True)
+            Nothing ->
+                return (idx, isRealReg)
+        modify' $ \s' ->
+            overNameEnv
+                ( \ne ->
+                    let ne1 =
+                            ne
+                                { neEnv =
+                                    if keepReg
+                                        then Map.insert lowerName finalIdx (neEnv ne)
+                                        else neEnv ne
+                                , neStaticEnv =
+                                    if keepReg
+                                        then Map.delete lowerName (neStaticEnv ne)
+                                        else neStaticEnv ne
+                                , neAliases = Map.insert lowerName target (neAliases ne)
+                                , neObjTypes = Map.insert lowerName vtype (neObjTypes ne)
+                                }
+                     in if keepReg
+                            then insertGlobalObj fullName (finalIdx, vtype, cls) ne1
+                            else ne1
+                )
+                s'
 
 -- | Lower a file declaration with resolved expressions.
 lowerFileDecl
@@ -672,12 +742,32 @@ lowerTypeDecl ident def = do
         TInstantiated _ _ -> return $ ST.VProtected ident Nothing
         TProtectedBody decls -> do
             let lowerIdent = T.toLower ident
-            subprogs <- extractSubprogDefsM decls
+            (subprogs, localEnv) <- withScopedNameEnv id $ do
+                baseNe <- gets nameEnv
+                mapM_ (elabProtectedNonVarDecl True) decls
+                afterNe <- gets nameEnv
+                defs <- extractSubprogDefsM decls
+                let ple =
+                        ProtectedLocalEnv
+                            { pleTypeEnv = Map.difference (neTypeEnv afterNe) (neTypeEnv baseNe)
+                            , pleStaticEnv =
+                                Map.difference (neStaticEnv afterNe) (neStaticEnv baseNe)
+                            , pleObjTypes =
+                                Map.difference (neObjTypes afterNe) (neObjTypes baseNe)
+                            , pleSubtypes =
+                                Map.difference (neSubtypes afterNe) (neSubtypes baseNe)
+                            , pleSubprogEnv =
+                                Map.difference (neSubprogEnv afterNe) (neSubprogEnv baseNe)
+                            , pleAliases =
+                                Map.difference (neAliases afterNe) (neAliases baseNe)
+                            }
+                return (defs, ple)
             modify' $ \s ->
                 setEsProtectedBodies (Map.insert lowerIdent decls (esProtectedBodies s)) $
-                    setEsProtectedSubprogs
-                        (Map.insert lowerIdent subprogs (esProtectedSubprogs s))
-                        s
+                    setEsProtectedEnvs (Map.insert lowerIdent localEnv (esProtectedEnvs s)) $
+                        setEsProtectedSubprogs
+                            (Map.insert lowerIdent subprogs (esProtectedSubprogs s))
+                            s
             return $ ST.VProtected ident Nothing
         TFile (TypeMark _) ->
             return $ ST.VFile (ST.VString Nothing Nothing) Nothing
@@ -686,12 +776,31 @@ lowerTypeDecl ident def = do
 -- | Lower a subtype declaration.
 lowerSubtypeDecl :: MonadElaborate m => Ident -> SubtypeInd -> m ()
 lowerSubtypeDecl ident subtyp@(SubtypeInd mRes parentName _) = do
-    vtype <- elabSubtypeInd subtyp
+    s0 <- get
+    vtypeRaw <- elabSubtypeInd subtyp
+    let parentIdent = T.toLower (nameToIdent parentName)
+        isOverloadedResFn = case mRes of
+            Just (ResFunc rn) ->
+                let lrn = T.toLower (nameToIdent rn)
+                 in lrn `elem` ["resolved", "resolved_max", "resolved_min"]
+                        || case Map.lookup lrn (esSubtypes s0) of
+                            Just existing -> existing /= parentIdent
+                            Nothing -> False
+            _ -> False
+        -- Preserve the subtype name instead of overwriting it with an overloaded
+        -- resolution function name (which collides across std_logic, integer,
+        -- boolean, etc. in OSVVM ResolutionPkg).
+        vtype = if isOverloadedResFn then setResolution (Just ident) vtypeRaw else vtypeRaw
     modify' $ \s ->
-        let parentIdent = T.toLower (nameToIdent parentName)
-            sub1 = Map.insert (T.toLower ident) parentIdent (esSubtypes s)
+        let sub1 = Map.insert (T.toLower ident) parentIdent (esSubtypes s)
             sub2 = case mRes of
-                Just (ResFunc rn) -> Map.insert (T.toLower (nameToIdent rn)) parentIdent sub1
+                Just (ResFunc rn)
+                    | not isOverloadedResFn ->
+                        Map.insertWith
+                            (\_ old -> old)
+                            (T.toLower (nameToIdent rn))
+                            parentIdent
+                            sub1
                 _ -> sub1
          in overNameEnv
                 ( \ne ->
@@ -1054,6 +1163,7 @@ declareSignalImpl name vtype cls = do
                 insertGlobalObj (map T.toLower fullName) (idx, vtype, cls) $
                     ne
                         { neEnv = Map.insert lowerName idx (neEnv ne)
+                        , neStaticEnv = Map.delete lowerName (neStaticEnv ne)
                         , neObjTypes = Map.insert lowerName vtype (neObjTypes ne)
                         }
             )
@@ -1063,17 +1173,84 @@ declareSignalImpl name vtype cls = do
     registerTraceIfObserved fullName idx vtype
     return idx
 
+-- | Elaborate non-variable declarations inside a protected type body
+-- (types, subtypes, constants, aliases, files) into the current scope.
+-- During type-declaration phase (@isTypePhase = True@), non-static constant
+-- initializers (such as impure constructor functions) are deferred to instantiation.
+elabProtectedNonVarDecl :: MonadElaborate m => Bool -> Located Decl -> m ()
+elabProtectedNonVarDecl isTypePhase (L _ d) = case d of
+    TypeDecl ident def -> lowerTypeDecl ident def
+    IncompleteTypeDecl ident -> lowerIncompleteTypeDecl ident
+    SubtypeDecl ident sub -> lowerSubtypeDecl ident sub
+    ConstDecl idents sub mExpr
+        | isTypePhase -> do
+            -- Ignore non-static/impure constructor constants during header scan.
+            res <- speculate $ do
+                mRExpr <- traverse mkRExpr mExpr
+                case mRExpr of
+                    Just rexpr -> do
+                        vt <- elabSubtypeInd sub
+                        val <- withExpectedType (Just vt) (evalStaticRExpr' (Just vt) rexpr)
+                        return (Just (vt, val))
+                    Nothing -> return Nothing
+            case res of
+                Right (Just (vt, val)) ->
+                    modify' $ overNameEnv $ \ne ->
+                        ne
+                            { neStaticEnv =
+                                foldl'
+                                    (\m i -> Map.insert (T.toLower i) val m)
+                                    (neStaticEnv ne)
+                                    idents
+                            , neObjTypes =
+                                foldl'
+                                    (\m i -> Map.insert (T.toLower i) vt m)
+                                    (neObjTypes ne)
+                                    idents
+                            }
+                _ -> return ()
+        | otherwise -> do
+            mRExpr <- traverse mkRExpr mExpr
+            lowerConstDecl idents sub mRExpr
+    SubprogBody spec ds ss
+        | not isTypePhase -> do
+            def <- resolveSubprogDef spec ds ss
+            let lowerName = T.toLower $ case spec of
+                    ProcSpec n _ _ -> designatorToIdent n
+                    FuncSpec _ n _ _ _ _ -> designatorToIdent n
+            modify' $ overNameEnv $ \ne ->
+                ne{neSubprogDefs = Map.insertWith (++) lowerName [def] (neSubprogDefs ne)}
+        | otherwise -> return ()
+    AliasDecl name mSub target -> lowerAliasDecl name mSub target
+    FileDecl idents sub mMode mName -> do
+        mRMode <- traverse mkRExpr mMode
+        mRName <- traverse mkRExpr mName
+        lowerFileDecl idents sub mRMode mRName
+    _ -> return ()
+
 -- | Compute internal 0-based offset from a VHDL index and array type
 instantiateProtected :: MonadElaborate m => Ident -> m (Value, Map.Map Text (MemIndex, ST.VType))
 instantiateProtected typeName = do
     s <- get
     case Map.lookup (T.toLower typeName) (esProtectedBodies s) of
         Just decls -> do
-            varInfo <- concat <$> mapM extractInternalVar decls
+            varInfo <- withScopedNameEnv id $ concat <$> mapM elabProtectedBodyDecl decls
             let varMap = Map.fromList [(name, idx) | (name, (idx, _)) <- varInfo]
                 varInfoMap = Map.fromList varInfo
             return (VProtectedVal varMap, varInfoMap)
         Nothing -> return (VProtectedVal Map.empty, Map.empty)
+  where
+    elabProtectedBodyDecl ld@(L _ (VarDecl{})) = extractInternalVar ld
+    elabProtectedBodyDecl ld@(L _ (ConstDecl{})) = do
+        baseEnv <- gets esEnv
+        elabProtectedNonVarDecl False ld
+        afterNe <- gets nameEnv
+        return
+            [ (k, (idx, vt))
+            | (k, idx) <- Map.toList (Map.difference (neEnv afterNe) baseEnv)
+            , Just vt <- [Map.lookup k (neObjTypes afterNe)]
+            ]
+    elabProtectedBodyDecl ld = elabProtectedNonVarDecl False ld >> return []
 
 applyConstraints :: ST.VType -> [ST.VIndexConstraint] -> ST.VType
 applyConstraints (ST.VArray _ elemType name) newConstrs = ST.VArray newConstrs elemType name
@@ -1266,30 +1443,42 @@ elabSubtypeIndImpl (SubtypeInd mRes name mConstr) = do
 extractInternalVar :: MonadElaborate m => Located Decl -> m [(Text, (MemIndex, ST.VType))]
 extractInternalVar (L _ (VarDecl idents subtyp mExpr)) = do
     vt <- elabSubtypeInd subtyp
+    actualVt <- derefTypeM vt
+    let slots = typeSlotCount actualVt
     indices <-
         mapM
             ( \i -> do
-                idx <- allocMem
+                idx <- allocMemN slots
                 case mExpr of
                     Just expr -> do
-                        val <- mkRExpr expr >>= evalStaticRExpr' (Just vt)
-                        emit (LoadConst val idx)
-                    Nothing -> do
-                        res <- speculate (elabDefaultValue vt)
-                        case res of
-                            Right defVal -> emit (LoadConst defVal idx)
-                            Left _ -> case vt of
-                                ST.VArray [ST.VIndexDiscrete rng] elemType _ -> do
-                                    elabDynamicArrayInit idx rng elemType
-                                ST.VString (Just rng) _ -> do
-                                    elabDynamicArrayInit
-                                        idx
-                                        rng
-                                        (ST.VString Nothing (Just "character"))
-                                _ ->
-                                    throwError $
-                                        "Unsupported dynamic array variable type: " ++ show vt
-                return (T.toLower i, (idx, vt))
+                        re <- mkRExpr expr
+                        initObjWithRExpr idx vt re
+                    Nothing -> case actualVt of
+                        ST.VRecord{} -> initDefaultValue idx vt AST.ObjVariable
+                        ST.VProtected{} -> initDefaultValue idx vt AST.ObjVariable
+                        _ -> do
+                            res <- speculate (elabDefaultValue vt)
+                            case res of
+                                Right defVal -> storeInitialValue idx vt defVal
+                                Left _ -> case actualVt of
+                                    ST.VArray [ST.VIndexDiscrete rng] elemType _ ->
+                                        elabDynamicArrayInit idx rng elemType
+                                    ST.VString (Just rng) _ ->
+                                        elabDynamicArrayInit
+                                            idx
+                                            rng
+                                            (ST.VString Nothing (Just "character"))
+                                    _ ->
+                                        throwError $
+                                            "Unsupported dynamic array variable type: " ++ show vt
+                let lowerName = T.toLower i
+                modify' $ overNameEnv $ \ne ->
+                    ne
+                        { neEnv = Map.insert lowerName idx (neEnv ne)
+                        , neStaticEnv = Map.delete lowerName (neStaticEnv ne)
+                        , neObjTypes = Map.insert lowerName vt (neObjTypes ne)
+                        }
+                return (lowerName, (idx, vt))
             )
             idents
     return indices
@@ -1455,24 +1644,127 @@ elabPkgInstanceImpl pkgName gMap = do
     let lowerPkg = T.toLower pkgName
     case Map.lookup lowerPkg (esPackages s) of
         Just (L loc (RAST.RPackageDecl _ mGenerics decls)) -> do
-            let file = Map.findWithDefault "" loc (esUnitFilePaths s)
+            let file =
+                    Map.findWithDefault
+                        (Map.findWithDefault "" loc (esUnitFilePaths s))
+                        lowerPkg
+                        (esPkgFilePaths s)
                 oldPkgs = esPkgInsts s
                 oldEnv = esEnv s
+                oldProtBodies = esProtectedBodies s
+                oldProtSubprogs = esProtectedSubprogs s
+                oldProtEnvs = esProtectedEnvs s
+                bodyDecls = Map.findWithDefault [] lowerPkg (esPackageBodies s)
+                localProtNames =
+                    Set.fromList
+                        [ T.toLower tName
+                        | L _ (RAST.RDecl (RAST.RTypeDecl tName (TProtected _ _))) <-
+                            decls ++ bodyDecls
+                        ]
+                instPrefix =
+                    lowerPkg <> "$" <> T.pack (show (Map.size oldProtSubprogs)) <> "."
+                renameProt (ST.VProtected pn m)
+                    | Set.member (T.toLower pn) localProtNames =
+                        ST.VProtected (instPrefix <> T.toLower pn) m
+                renameProt (ST.VAccess t m) = ST.VAccess (renameProt t) m
+                renameProt (ST.VArray cs el m) = ST.VArray cs (renameProt el) m
+                renameProt (ST.VRecord fs m) =
+                    ST.VRecord [(fn, renameProt ft) | (fn, ft) <- fs] m
+                renameProt t = t
+                renameDef d =
+                    d
+                        { rsdFormals = [(fn, renameProt ft, fd) | (fn, ft, fd) <- rsdFormals d]
+                        , rsdRetType = renameProt <$> rsdRetType d
+                        }
             local (\e -> e{eeLoc = loc, eeFilePath = file}) $ do
                 inst <- withScopedNameEnv id $ do
+                    baseNe <- gets nameEnv
                     forM_ mGenerics (`applyGenericMapR` gMap)
                     mapM_ elabRDecl decls
-                    forM_ (Map.lookup lowerPkg (esPackageBodies s)) (mapM_ elabRDecl)
+                    let isSharedVarDecl (L _ (RAST.RDecl RAST.RSharedVarDecl{})) = True
+                        isSharedVarDecl _ = False
+                        isSubprogBodyDecl (L _ (RAST.RDecl RAST.RSubprogBody{})) = True
+                        isSubprogBodyDecl _ = False
+                        (earlyBodyDecls, restBodyDecls) = span (not . isSharedVarDecl) bodyDecls
+                        (lateSubprogBodies, lateOtherDecls) = partition isSubprogBodyDecl restBodyDecls
+                    mapM_ elabRDecl earlyBodyDecls
+                    -- Register package-body subprogram definitions before
+                    -- instantiating shared variables whose protected-body
+                    -- initializers may call them (e.g. OSVVM AlertLogStruct).
+                    mapM_ elabRDecl lateSubprogBodies
+                    mapM_ elabRDecl lateOtherDecls
                     finalState <- get
-                    let tagPkg d = case rsdPackage d of
+                    let finalNe = nameEnv finalState
+                        tagPkg d = case rsdPackage d of
                             Nothing -> d{rsdPackage = Just lowerPkg}
                             Just _ -> d
+                        hasProts = not (Set.null localProtNames)
+                        renameMap m =
+                            if hasProts then Map.map renameProt m else m
+                        renameDefMap m =
+                            if hasProts then Map.map (map renameDef) m else m
+                        pkgLocalEnv =
+                            ProtectedLocalEnv
+                                { pleTypeEnv =
+                                    renameMap (Map.difference (neTypeEnv finalNe) (neTypeEnv baseNe))
+                                , pleStaticEnv =
+                                    Map.difference (neStaticEnv finalNe) (neStaticEnv baseNe)
+                                , pleObjTypes =
+                                    renameMap (Map.difference (neObjTypes finalNe) (neObjTypes baseNe))
+                                , pleSubtypes =
+                                    Map.difference (neSubtypes finalNe) (neSubtypes baseNe)
+                                , pleSubprogEnv =
+                                    Map.difference (neSubprogEnv finalNe) (neSubprogEnv baseNe)
+                                , pleAliases =
+                                    Map.difference (neAliases finalNe) (neAliases baseNe)
+                                }
+                        mergePle inner outer =
+                            ProtectedLocalEnv
+                                { pleTypeEnv = Map.union (pleTypeEnv inner) (pleTypeEnv outer)
+                                , pleStaticEnv = Map.union (pleStaticEnv inner) (pleStaticEnv outer)
+                                , pleObjTypes = Map.union (pleObjTypes inner) (pleObjTypes outer)
+                                , pleSubtypes = Map.union (pleSubtypes inner) (pleSubtypes outer)
+                                , pleSubprogEnv =
+                                    Map.union (pleSubprogEnv inner) (pleSubprogEnv outer)
+                                , pleAliases = Map.union (pleAliases inner) (pleAliases outer)
+                                }
+                    when hasProts $ do
+                        let rekey f oldM curM =
+                                foldl'
+                                    ( \acc pt ->
+                                        let acc1 = case Map.lookup pt curM of
+                                                Just v -> Map.insert (instPrefix <> pt) (f v) acc
+                                                Nothing -> acc
+                                         in case Map.lookup pt oldM of
+                                                Just oldV -> Map.insert pt oldV acc1
+                                                Nothing -> Map.delete pt acc1
+                                    )
+                                    curM
+                                    (Set.toList localProtNames)
+                        modify' $ \st ->
+                            setEsProtectedBodies
+                                (rekey id oldProtBodies (esProtectedBodies st))
+                                $ setEsProtectedEnvs
+                                    (rekey (`mergePle` pkgLocalEnv) oldProtEnvs (esProtectedEnvs st))
+                                $ setEsProtectedSubprogs
+                                    ( rekey
+                                        (Map.map (map tagPkg))
+                                        oldProtSubprogs
+                                        (esProtectedSubprogs st)
+                                    )
+                                    st
+                    let ownStaticEnv =
+                            Map.differenceWith
+                                (\newV oldV -> if newV == oldV then Nothing else Just newV)
+                                (neStaticEnv finalNe)
+                                (neStaticEnv baseNe)
                     return
                         PkgInstance
-                            { piStaticEnv = esStaticEnv finalState
-                            , piTypeEnv = esTypeEnv finalState
-                            , piSubprogDefs = Map.map (map tagPkg) (esSubprogDefs finalState)
-                            , piObjTypes = esObjTypes finalState
+                            { piStaticEnv = ownStaticEnv
+                            , piTypeEnv = renameMap (esTypeEnv finalState)
+                            , piSubprogDefs =
+                                renameDefMap (Map.map (map tagPkg) (esSubprogDefs finalState))
+                            , piObjTypes = renameMap (esObjTypes finalState)
                             , piEnv = Map.difference (esEnv finalState) oldEnv
                             }
                 modify' $ setEsPkgInsts oldPkgs
@@ -1496,14 +1788,39 @@ elabRUnitImpl lu@(L loc u) = do
                 (setEsPackageBodies (Map.insert (T.toLower name) ds (esPackageBodies s')) s')
         RAST.RConfigurationDecl name _ _ _ ->
             modify' $ \s' -> (setEsConfigs (Map.insert (T.toLower name) lu (esConfigs s')) s')
+        RAST.RContextDecl name items ->
+            modify' $ \s' ->
+                setEsContexts (Map.insert (T.toLower name) items (esContexts s')) s'
         RAST.RPackageInst name pkgName actuals -> do
             ensurePackageElaborated pkgName
             inst <- elabPkgInstance (nameToIdent pkgName) actuals
             modify' $ \s' -> (setEsPkgInsts (Map.insert (T.toLower name) inst (esPkgInsts s')) s')
         RAST.RCtxItem (L _ (UseClause names)) -> mapM_ walkUseClause names
+        RAST.RCtxItem (L _ (ContextRef names)) -> mapM_ (walkContextRef Set.empty) names
         RAST.RCtxItem (L _ (LibraryClause _)) -> return ()
         RAST.RLDecl decl -> elabRDecl decl
-        _ -> return ()
+
+walkContextRef :: MonadElaborate m => Set.Set Text -> Name -> m ()
+walkContextRef visited nameRaw = do
+    let ctxName = T.toLower (nameToIdent (stripLibraryPrefix nameRaw))
+    unless (Set.member ctxName visited) $ do
+        s <- get
+        case Map.lookup ctxName (esContexts s) of
+            Just items -> mapM_ (elabItem (Set.insert ctxName visited)) items
+            Nothing -> return ()
+  where
+    elabItem seen (L _ (UseClause names)) = mapM_ walkUseClause names
+    elabItem seen (L _ (ContextRef names)) = mapM_ (walkContextRef seen) names
+    elabItem _ (L _ (LibraryClause _)) = return ()
+
+-- | Apply a unit's preceding context items (use clauses and context references)
+-- in declaration order.
+applyCtxItems :: MonadElaborate m => [Located ContextItem] -> m ()
+applyCtxItems = mapM_ applyOne
+  where
+    applyOne (L _ (UseClause names)) = mapM_ walkUseClause names
+    applyOne (L _ (ContextRef names)) = mapM_ (walkContextRef Set.empty) names
+    applyOne (L _ (LibraryClause _)) = return ()
 
 walkUseClause :: MonadElaborate m => Name -> m ()
 walkUseClause name_raw = do
@@ -1539,13 +1856,39 @@ importPkgInst inst selector =
                 Nothing -> Map.empty
 
 mergePkgSubprogs :: [ResolvedSubprogDef] -> [ResolvedSubprogDef] -> [ResolvedSubprogDef]
-mergePkgSubprogs new [] = new
-mergePkgSubprogs new [old0] =
-    let !spec0 = rsdSpec old0
-     in filter (\def -> rsdSpec def /= spec0) new ++ [old0]
-mergePkgSubprogs new old =
-    let oldKeys = Set.fromList [rsdSpec def | def <- old]
-     in filter (\def -> not (Set.member (rsdSpec def) oldKeys)) new ++ old
+mergePkgSubprogs preferred [] = preferred
+mergePkgSubprogs preferred [old0] =
+    let !key0 = subprogMergeKey old0
+     in if any ((== key0) . subprogMergeKey) preferred
+            then preferred
+            else preferred ++ [old0]
+mergePkgSubprogs preferred old =
+    let prefKeys = Set.fromList (map subprogMergeKey preferred)
+     in preferred ++ filter (\def -> not (Set.member (subprogMergeKey def) prefKeys)) old
+
+subprogMergeKey :: ResolvedSubprogDef -> (Bool, Ident, [ST.VType], Maybe ST.VType)
+subprogMergeKey def =
+    (isFunc, T.toLower (designatorToIdent n), [ft | (_, ft, _) <- rsdFormals def], rsdRetType def)
+  where
+    (isFunc, n) = case rsdSpec def of
+        FuncSpec _ nm _ _ _ _ -> (True, nm)
+        ProcSpec nm _ _ -> (False, nm)
+
+-- | Import fallback package declarations without overriding names already
+-- brought into scope by explicit @use@ clauses.
+importPkgInstFallback :: MonadElaborate m => PkgInstance -> m ()
+importPkgInstFallback inst =
+    modify' $ \s ->
+        setEsStaticEnv (Map.union (esStaticEnv s) (piStaticEnv inst))
+            $ setEsTypeEnv (Map.union (esTypeEnv s) (piTypeEnv inst))
+            $ setEsSubprogDefs
+                ( Map.unionWith
+                    mergePkgSubprogs
+                    (esSubprogDefs s)
+                    (piSubprogDefs inst)
+                )
+            $ setEsEnv (Map.union (esEnv s) (piEnv inst))
+            $ setEsObjTypes (Map.union (esObjTypes s) (piObjTypes inst)) s
 
 -- | Import all elaborated packages (@\"all\"@) using a cached merged 'PkgInstance' when available.
 importAllPkgInsts :: MonadElaborate m => m ()
@@ -1557,7 +1900,7 @@ importAllPkgInsts = do
             let !p = foldl' mergePkg emptyPkg (Map.elems (esPkgInsts s))
             modify' (setEsMergedAllPkgs (Just p))
             return p
-    importPkgInst merged "all"
+    importPkgInstFallback merged
     where
         emptyPkg = PkgInstance Map.empty Map.empty Map.empty Map.empty Map.empty
         mergePkg acc inst =

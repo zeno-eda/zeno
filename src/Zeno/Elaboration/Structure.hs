@@ -42,7 +42,12 @@ import qualified Data.Text as T
 import Data.Traversable (mapM)
 import Prelude hiding (mapM, mapM_)
 
-import Zeno.Elaboration.Decl (elabInterfaceDecl, importAllPkgInsts, unionTerminals)
+import Zeno.Elaboration.Decl
+    ( applyCtxItems
+    , elabInterfaceDecl
+    , importAllPkgInsts
+    , unionTerminals
+    )
 import Zeno.Elaboration.IR (Instr (..), Value (VBool))
 import Zeno.Elaboration.Types
 import Zeno.Elaboration.Utils
@@ -133,6 +138,8 @@ elabEntityImpl name mLabel gMap pMap mArch = do
                         )
                     )
                 importAllPkgInsts
+                entCtx <- gets (Map.findWithDefault [] lowerName . esEntityCtxItems)
+                applyCtxItems entCtx
 
                 -- Apply generic map overrides and defaults
                 applyGenericMapWithEnvR oldEnv generics gMap
@@ -190,10 +197,16 @@ elabEntityImpl name mLabel gMap pMap mArch = do
                                      in found
                                 Nothing -> listToMaybe archList
                         case targetArch of
-                            Just (L archLoc (RAST.RArchBody _ _ archDecls archStmts)) -> do
+                            Just (L archLoc (RAST.RArchBody archName _ archDecls archStmts)) -> do
                                 let archFile =
                                         Map.findWithDefault "" archLoc (esUnitFilePaths s_arch)
                                 local (\env' -> env'{eeLoc = archLoc, eeFilePath = archFile}) $ do
+                                    archCtx <-
+                                        gets
+                                            ( Map.findWithDefault [] (lowerName, T.toLower archName)
+                                                . esArchCtxItems
+                                            )
+                                    applyCtxItems archCtx
                                     mapM_ elabRDecl archDecls
                                     mapM_ elabRConcurrentStmt archStmts
                             Nothing -> case mArch of
@@ -333,7 +346,7 @@ resolveFormals decls = concat <$> mapM elabFormal decls
                             s
                         )
                 return $ map (\i -> FormalObj i (Right t) Nothing mExpr) idents
-        elabFormal (L _ (ITypeDecl ident)) = do
+        elabFormal (L _ (ITypeDecl ident _)) = do
             let t = ST.VUndefined
             modify' $ \s ->
                 (setEsTypeEnv (Map.insert (T.toLower ident) t (esTypeEnv s)) s)

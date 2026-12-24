@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.AC.ComplexSolver
 -- Description : Unboxed complex linear system solver for AC frequency analysis
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements an allocation-free complex linear equation solver

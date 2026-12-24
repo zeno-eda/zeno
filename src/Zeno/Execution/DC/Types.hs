@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.DC.Types
 -- Description : Domain types for DC Parameter Sweep Analysis
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module defines domain-specific newtypes, configuration specifications,

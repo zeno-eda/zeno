@@ -18,8 +18,12 @@ module Zeno.Elaboration.Elaborator
     ( elaborateDesign
     , elaborateDesignWithMap
     , elaborateRDesign
+    , elaborateRDesignWithGenerics
+    , elaborateRDesignWithGenericsPkgFiles
     , elaborateDesignState
     , elaborateRDesignState
+    , elaborateRDesignStateWithGenerics
+    , parseGenericOverrideArg
     , constrainType
     , compileSubprogramImpl
     )
@@ -30,6 +34,7 @@ import Control.Monad.Except (catchError, throwError)
 import Control.Monad.Reader (ask, local)
 import Control.Monad.State.Strict (get, gets, modify', put)
 import Data.Array (elems, listArray)
+import Data.Char (isAlpha, isAlphaNum)
 import Data.Foldable (forM_, mapM_)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
@@ -59,6 +64,7 @@ import qualified Zeno.Elaboration.Structure as Structure
 import qualified Zeno.Elaboration.TypeInference as TypeInference
 import Zeno.Elaboration.Types
 import Zeno.Elaboration.Utils
+import Zeno.Frontend (parseExprText)
 import Zeno.Frontend.AST hiding
     ( Add
     , And
@@ -105,6 +111,48 @@ elaborateDesignWithMap
 elaborateDesignWithMap optimize config mTopLevel df resMap unitFilePaths =
     fst (elaborateDesignState optimize config mTopLevel df resMap unitFilePaths)
 
+-- | Parse a CLI generic override argument of the form @NAME=VALUE@.
+-- Splits on the first @=@ so values themselves may contain @=@ (such as VUnit's
+-- @runner_cfg@ key-value pairs).
+parseGenericOverrideArg :: String -> Either String (Ident, String)
+parseGenericOverrideArg raw = case break (== '=') raw of
+    ([], _) -> Left $ "Invalid generic override (missing name): " ++ raw
+    (_, []) -> Left $ "Invalid generic override (expected NAME=VALUE): " ++ raw
+    (nameStr, _ : valStr)
+        | not (validIdent nameStr) -> Left $ "Invalid generic name in override: " ++ nameStr
+        | otherwise -> Right (T.pack nameStr, valStr)
+    where
+        validIdent [] = False
+        validIdent (c : cs) =
+            (isAlpha c || c == '_') && all (\ch -> isAlphaNum ch || ch == '_') cs
+
+-- | Deduplicate generic overrides case-insensitively, keeping the last value.
+dedupGenericOverrides :: [(Ident, String)] -> [(Ident, String)]
+dedupGenericOverrides = reverse . go Set.empty . reverse
+    where
+        go _ [] = []
+        go seen ((k, v) : rest)
+            | Set.member lk seen = go seen rest
+            | otherwise = (k, v) : go (Set.insert lk seen) rest
+            where
+                lk = T.toLower k
+
+-- | Check whether a string literal is already enclosed in double quotes.
+isDoubleQuoted :: String -> Bool
+isDoubleQuoted ('"' : rest) = case reverse rest of
+    ('"' : _) -> True
+    _ -> False
+isDoubleQuoted _ = False
+
+-- | Return @(lowerName, isStringType)@ for each formal generic object declaration.
+extractGenericTypeFlags :: [Located InterfaceDecl] -> Map.Map Ident Bool
+extractGenericTypeFlags =
+    Map.fromList . concatMap extractOne
+    where
+        extractOne (L _ (IObjDecl _ names (IntfMode _ (SubtypeInd _ tyName _)) _)) =
+            [(T.toLower n, T.toLower (nameToIdent tyName) == "string") | n <- names]
+        extractOne _ = []
+
 -- | Elaborates a pre-resolved 'RAST.RDesignFile' directly into 'ElaboratedDesign',
 -- skipping any AST-to-RAST conversion inside Elaboration.
 elaborateRDesign
@@ -116,7 +164,61 @@ elaborateRDesign
     -> Map.Map AST.SrcSpan FilePath
     -> ElaboratedDesign
 elaborateRDesign optimize config mTopLevel rdf resMap unitFilePaths =
-    fst (elaborateRDesignState optimize config mTopLevel rdf resMap unitFilePaths)
+    elaborateRDesignWithGenerics optimize config mTopLevel [] rdf resMap unitFilePaths
+
+-- | Elaborates a pre-resolved 'RAST.RDesignFile' with optional CLI generic overrides.
+elaborateRDesignWithGenerics
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> ElaboratedDesign
+elaborateRDesignWithGenerics optimize config mTopLevel topGenerics rdf resMap unitFilePaths =
+    elaborateRDesignWithGenericsPkgFiles
+        optimize
+        config
+        mTopLevel
+        topGenerics
+        rdf
+        resMap
+        unitFilePaths
+        Map.empty
+
+-- | Elaborates a pre-resolved 'RAST.RDesignFile' with CLI generic overrides
+-- and a collision-free package-to-file mapping.
+elaborateRDesignWithGenericsPkgFiles
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> Map.Map Ident FilePath
+    -> ElaboratedDesign
+elaborateRDesignWithGenericsPkgFiles
+    optimize
+    config
+    mTopLevel
+    topGenerics
+    rdf
+    resMap
+    unitFilePaths
+    pkgFilePaths =
+        fst
+            ( elaborateRDesignStateWithGenericsPkgFiles
+                optimize
+                config
+                mTopLevel
+                topGenerics
+                rdf
+                resMap
+                unitFilePaths
+                pkgFilePaths
+            )
 
 -- | Internal elaboration entry point returning both 'ElaboratedDesign' and raw
 -- 'ElabState' (for white-box unit tests inspecting internal instance tables).
@@ -140,198 +242,288 @@ elaborateRDesignState
     -> ST.ResolutionMap
     -> Map.Map AST.SrcSpan FilePath
     -> (ElaboratedDesign, ElabState)
-elaborateRDesignState optimize config mTopLevel (RAST.RDesignFile runits) resMap unitFilePaths =
-    case res of
-        Left err -> error $ "Elaboration failed:\n" ++ err
-        Right () -> finalizeResult
-    where
-        rentities =
-            Map.fromList
-                [ (T.toLower name, lu)
-                | lu@(L _ (RAST.REntityDecl name _ _ _ _)) <- runits
-                ]
-        rpackages =
-            Map.fromList
-                [ (T.toLower name, lu)
-                | lu@(L _ (RAST.RPackageDecl name _ _)) <- runits
-                ]
-        rpkgBodies =
-            Map.fromList
-                [ (T.toLower name, decls)
-                | L _ (RAST.RPackageBody name decls) <- runits
-                ]
-        rarchs =
-            Map.fromListWith
-                (flip (++))
-                [ (T.toLower ent, [lu])
-                | lu@(L _ (RAST.RArchBody _ ent _ _)) <- runits
-                ]
-        rconfigs =
-            Map.fromList
-                [ (T.toLower name, lu)
-                | lu@(L _ (RAST.RConfigurationDecl name _ _ _)) <- runits
-                ]
+elaborateRDesignState optimize config mTopLevel =
+    elaborateRDesignStateWithGenerics optimize config mTopLevel []
 
-        simToolVal = VArray (map (VEnum . fromEnum) "SIMULATION")
+-- | Internal elaboration entry point accepting top-level CLI generic overrides.
+elaborateRDesignStateWithGenerics
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> (ElaboratedDesign, ElabState)
+elaborateRDesignStateWithGenerics
+    optimize
+    config
+    mTopLevel
+    topGenerics
+    rdf
+    resMap
+    unitFilePaths =
+        elaborateRDesignStateWithGenericsPkgFiles
+            optimize
+            config
+            mTopLevel
+            topGenerics
+            rdf
+            resMap
+            unitFilePaths
+            Map.empty
 
-        initialState =
-            overCacheState (\cs -> cs{csTraceCfg = config, csResolutionsMap = resMap})
-                . overUnitEnv
-                    ( \ue ->
-                        ue
-                            { ueEntities = rentities
-                            , uePackages = rpackages
-                            , uePackageBodies = rpkgBodies
-                            , ueArchs = rarchs
-                            , ueConfigs = rconfigs
-                            , ueUnitFilePaths = unitFilePaths
-                            }
-                    )
-                . overNameEnv (\ne -> ne{neStaticEnv = Map.singleton "tool_type" simToolVal})
-                . overIrState (\ir -> ir{irNextProc = 2})
-                $ emptyState
-
-        findInsts = concatMap findInStmt
-            where
-                findInStmt (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstEntity n _) _ _))) =
-                    [T.toLower $ nameToIdent n]
-                findInStmt (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstComponent n) _ _))) =
-                    [T.toLower $ nameToIdent n]
-                findInStmt (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstConfiguration n) _ _))) =
-                    [T.toLower $ nameToIdent n]
-                findInStmt (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenFor _ _ _ ss)))) =
-                    concatMap findInStmt ss
-                findInStmt (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenIf conds mElse)))) =
-                    concatMap (\(_, _, ss) -> concatMap findInStmt ss) conds
-                        ++ maybe [] (\(_, ss) -> concatMap findInStmt ss) mElse
-                findInStmt (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenCase _ _ alts)))) =
-                    concatMap (\(RAST.RGenerateAlternative _ _ ss) -> concatMap findInStmt ss) alts
-                findInStmt (L _ (RAST.RConcStmt (RAST.RBlockStmt _ _ _ _ ss))) =
-                    concatMap findInStmt ss
-                findInStmt _ = []
-
-        allInsts = Set.toList . Set.fromList $ concatMap extractUnits runits
-            where
-                extractUnits (L _ (RAST.REntityDecl _ _ _ _ ss)) = findInsts ss
-                extractUnits (L _ (RAST.RArchBody _ _ _ ss)) = findInsts ss
-                extractUnits (L _ (RAST.RConfigurationDecl _ entName _ items)) =
-                    T.toLower (nameToIdent entName) : concatMap extractFromConfig items
-                extractUnits _ = []
-
-                extractFromConfig (L _ (AST.BlockConfig _ _ items)) =
-                    concatMap extractFromConfig items
-                extractFromConfig (L _ (AST.CompConfig _ _ mUnit _ _ items)) =
-                    current ++ concatMap extractFromConfig items
-                    where
-                        current = case mUnit of
-                            Just (AST.InstEntity n _) -> [T.toLower $ nameToIdent n]
-                            Just (AST.InstComponent n) -> [T.toLower $ nameToIdent n]
-                            Just (AST.InstConfiguration n) -> [T.toLower $ nameToIdent n]
-                            Nothing -> []
-
-        tops = Map.keys rentities ++ Map.keys rconfigs
-        priorityTops = filter (`notElem` allInsts) tops
-        finalTops
-            | Just topName <- mTopLevel = [T.toLower topName]
-            | null priorityTops = tops
-            | otherwise = priorityTops
-
-        elabTop name = do
-            s_env <- get
-            if Map.member name (esConfigs s_env)
-                then elabConfig name (Just name) [] []
-                else elabEntity name (Just name) [] [] Nothing
-
-        elabAction = do
-            ((), allInitInsts) <- gatherInstrs $ do
-                modify' (setEsProjectedFlagSlots [] . setEsProjectedValues Map.empty)
-                ensurePackageElaborated (AST.NSimple "standard")
-                Decl.walkUseClause (AST.NSelected (AST.NSimple "standard") "all")
-                mapM_ elabRUnit runits
-                mapM_ elabTop finalTops
-                synthesizeBranchEquations
-                coalesceAssignments
-            optimizeSingleDrivers
-            addInitProcess allInitInsts
-            addResolutionProcess
-
-        optimizeSingleDrivers :: ElabM ()
-        optimizeSingleDrivers = do
-            s_drv <- get
-            let (singleDriversMap, multiDriversMap) =
-                    IM.partition (\drvs -> IM.size drvs <= 1) (esDrivers s_drv)
-                singleDriverSubst =
-                    Map.fromList
-                        [ (driverIdx, sigIdx)
-                        | (sigIdx, drvs) <- IM.toList singleDriversMap
-                        , driverIdx <- IM.elems drvs
-                        , driverIdx /= sigIdx
-                        , driverIdx >= 0
-                        , sigIdx >= 0
-                        ]
-                substitutedProcs
-                    | Map.null singleDriverSubst = esProcesses s_drv
-                    | otherwise = renameRegs singleDriverSubst (esProcesses s_drv)
-                substitutedSubprogs
-                    | Map.null singleDriverSubst = esSubprogIR s_drv
-                    | otherwise = renameRegs singleDriverSubst (esSubprogIR s_drv)
-                filteredResolutions =
-                    Map.filterWithKey
-                        (\sigIdx _ -> IM.member sigIdx multiDriversMap)
-                        (esResolutions s_drv)
-            modify' $
-                setEsSubprogIR substitutedSubprogs
-                    . setEsProcesses substitutedProcs
-                    . setEsDrivers multiDriversMap
-                    . setEsResolutions filteredResolutions
-
-        addInitProcess :: [Instr] -> ElabM ()
-        addInitProcess allInitInsts = do
-            s <- get
-            let driverInitInsts =
-                    [ LoadConst val driverIdx
-                    | (sigIdx, drivers) <- IM.toList (esDrivers s)
-                    , driverIdx <- IM.elems drivers
-                    , let val = Map.findWithDefault (VInt 0) sigIdx (esInitialValues s)
+elaborateRDesignStateWithGenericsPkgFiles
+    :: Bool
+    -> TraceConfig
+    -> Maybe Ident
+    -> [(Ident, String)]
+    -> RAST.RDesignFile
+    -> ST.ResolutionMap
+    -> Map.Map AST.SrcSpan FilePath
+    -> Map.Map Ident FilePath
+    -> (ElaboratedDesign, ElabState)
+elaborateRDesignStateWithGenericsPkgFiles
+    optimize
+    config
+    mTopLevel
+    topGenerics
+    (RAST.RDesignFile runits)
+    resMap
+    unitFilePaths
+    pkgFilePaths =
+        case res of
+            Left err -> error $ "Elaboration failed:\n" ++ err
+            Right () -> finalizeResult
+        where
+            rentities =
+                Map.fromList
+                    [ (T.toLower name, lu)
+                    | lu@(L _ (RAST.REntityDecl name _ _ _ _)) <- runits
                     ]
-                finalInitInsts = allInitInsts ++ driverInitInsts
-            unless (null finalInitInsts) $ do
-                let insts = finalInitInsts ++ [Wait [] Nothing]
-                    newProc =
-                        Process
-                            0
-                            ["initialization"]
-                            ProcRunning
-                            0
-                            (listArray (0, length insts - 1) insts)
-                            (listArray (0, -1) [])
-                            (listArray (0, -1) [])
-                            (listArray (0, -1) [])
+            rpackages =
+                Map.fromList
+                    [ (T.toLower name, lu)
+                    | lu@(L _ (RAST.RPackageDecl name _ _)) <- runits
+                    ]
+            rpkgBodies =
+                Map.fromList
+                    [ (T.toLower name, decls)
+                    | L _ (RAST.RPackageBody name decls) <- runits
+                    ]
+            rarchs =
+                Map.fromListWith
+                    (flip (++))
+                    [ (T.toLower ent, [lu])
+                    | lu@(L _ (RAST.RArchBody _ ent _ _)) <- runits
+                    ]
+            rconfigs =
+                Map.fromList
+                    [ (T.toLower name, lu)
+                    | lu@(L _ (RAST.RConfigurationDecl name _ _ _)) <- runits
+                    ]
+            (entityCtxItems, archCtxItems) = collectUnitCtxItems runits
+              where
+                collectUnitCtxItems = go [] Map.empty Map.empty
+                go _ eMap aMap [] = (eMap, aMap)
+                go pending eMap aMap (L _ u : rest) = case u of
+                    RAST.RCtxItem ci -> go (ci : pending) eMap aMap rest
+                    RAST.REntityDecl name _ _ _ _ ->
+                        go [] (Map.insert (T.toLower name) (reverse pending) eMap) aMap rest
+                    RAST.RArchBody an ent _ _ ->
+                        go
                             []
-                            0
-                            0
-                            Nothing
-                            IS.empty
-                            (esRegTypes s)
-                            (esRegWidths s)
-                modify' $ \st -> setEsProcesses (newProc : esProcesses st) st
+                            eMap
+                            (Map.insert (T.toLower ent, T.toLower an) (reverse pending) aMap)
+                            rest
+                    _ -> go [] eMap aMap rest
 
-        addResolutionProcess :: ElabM ()
-        addResolutionProcess = do
-            s <- get
-            unless (Map.null (esResolutions s)) $ do
-                let resInsts =
-                        [ Resolve (resolveKindFromIdent resFn) (IM.elems drivers) sigIdx
+            simToolVal = VArray (map (VEnum . fromEnum) "SIMULATION")
+
+            initialState =
+                overCacheState (\cs -> cs{csTraceCfg = config, csResolutionsMap = resMap})
+                    . overUnitEnv
+                        ( \ue ->
+                            ue
+                                { ueEntities = rentities
+                                , uePackages = rpackages
+                                , uePackageBodies = rpkgBodies
+                                , ueArchs = rarchs
+                                , ueConfigs = rconfigs
+                                , ueEntityCtxItems = entityCtxItems
+                                , ueArchCtxItems = archCtxItems
+                                , ueUnitFilePaths = unitFilePaths
+                                , uePkgFilePaths = pkgFilePaths
+                                }
+                        )
+                    . overNameEnv (\ne -> ne{neStaticEnv = Map.singleton "tool_type" simToolVal})
+                    . overIrState (\ir -> ir{irNextProc = 2})
+                    $ emptyState
+
+            findInsts = concatMap findInStmt
+                where
+                    findInStmt (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstEntity n _) _ _))) =
+                        [T.toLower $ nameToIdent n]
+                    findInStmt (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstComponent n) _ _))) =
+                        [T.toLower $ nameToIdent n]
+                    findInStmt
+                        (L _ (RAST.RConcStmt (RAST.RInstStmt _ (AST.InstConfiguration n) _ _))) =
+                            [T.toLower $ nameToIdent n]
+                    findInStmt (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenFor _ _ _ ss)))) =
+                        concatMap findInStmt ss
+                    findInStmt
+                        (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenIf conds mElse)))) =
+                            concatMap (\(_, _, ss) -> concatMap findInStmt ss) conds
+                                ++ maybe [] (\(_, ss) -> concatMap findInStmt ss) mElse
+                    findInStmt
+                        (L _ (RAST.RConcStmt (RAST.RGenerateStmt _ (RAST.RGenCase _ _ alts)))) =
+                            concatMap
+                                (\(RAST.RGenerateAlternative _ _ ss) -> concatMap findInStmt ss)
+                                alts
+                    findInStmt (L _ (RAST.RConcStmt (RAST.RBlockStmt _ _ _ _ ss))) =
+                        concatMap findInStmt ss
+                    findInStmt _ = []
+
+            allInsts = Set.toList . Set.fromList $ concatMap extractUnits runits
+                where
+                    extractUnits (L _ (RAST.REntityDecl _ _ _ _ ss)) = findInsts ss
+                    extractUnits (L _ (RAST.RArchBody _ _ _ ss)) = findInsts ss
+                    extractUnits (L _ (RAST.RConfigurationDecl _ entName _ items)) =
+                        T.toLower (nameToIdent entName) : concatMap extractFromConfig items
+                    extractUnits _ = []
+
+                    extractFromConfig (L _ (AST.BlockConfig _ _ items)) =
+                        concatMap extractFromConfig items
+                    extractFromConfig (L _ (AST.CompConfig _ _ mUnit _ _ items)) =
+                        current ++ concatMap extractFromConfig items
+                        where
+                            current = case mUnit of
+                                Just (AST.InstEntity n _) -> [T.toLower $ nameToIdent n]
+                                Just (AST.InstComponent n) -> [T.toLower $ nameToIdent n]
+                                Just (AST.InstConfiguration n) -> [T.toLower $ nameToIdent n]
+                                Nothing -> []
+
+            tops = Map.keys rentities ++ Map.keys rconfigs
+            priorityTops = filter (`notElem` allInsts) tops
+            finalTops
+                | Just topName <- mTopLevel = [T.toLower topName]
+                | null priorityTops = tops
+                | otherwise = priorityTops
+
+            dedupTopGenerics = dedupGenericOverrides topGenerics
+
+            buildTopGenericMap :: Ident -> [Located InterfaceDecl] -> ElabM [RAST.RAssocElem]
+            buildTopGenericMap targetName generics
+                | null dedupTopGenerics = return []
+                | otherwise = do
+                    let formalFlags = extractGenericTypeFlags generics
+                    mapM (convertOne formalFlags) dedupTopGenerics
+                where
+                    convertOne formalFlags (gName, rawVal) =
+                        case Map.lookup (T.toLower gName) formalFlags of
+                            Nothing ->
+                                throwError $
+                                    "Unknown top-level generic '"
+                                        ++ T.unpack gName
+                                        ++ "' on '"
+                                        ++ T.unpack targetName
+                                        ++ "'"
+                            Just isStr -> do
+                                actualExpr <-
+                                    if isStr && not (isDoubleQuoted rawVal)
+                                        then pure (AST.ELit (AST.LString (T.pack rawVal)))
+                                        else case parseExprText (T.pack rawVal) of
+                                            Right e -> pure e
+                                            Left err ->
+                                                throwError $
+                                                    "Invalid value '"
+                                                        ++ rawVal
+                                                        ++ "' for generic '"
+                                                        ++ T.unpack gName
+                                                        ++ "': "
+                                                        ++ show err
+                                let formalRE = RAST.untypedRExpr (RAST.RName (AST.NSimple gName))
+                                    actualRE = ST.exprToRExpr resMap actualExpr
+                                pure (RAST.RAssocElem (Just formalRE) actualRE)
+
+            elabTop name = do
+                s_env <- get
+                if Map.member name (esConfigs s_env)
+                    then do
+                        gMap <- case Map.lookup name (esConfigs s_env) of
+                            Just (L _ (RAST.RConfigurationDecl _ entName _ _)) ->
+                                case Map.lookup (T.toLower (nameToIdent entName)) (esEntities s_env) of
+                                    Just (L _ (RAST.REntityDecl _ generics _ _ _)) ->
+                                        buildTopGenericMap name generics
+                                    _ -> return []
+                            _ -> return []
+                        elabConfig name (Just name) gMap []
+                    else do
+                        gMap <- case Map.lookup name (esEntities s_env) of
+                            Just (L _ (RAST.REntityDecl _ generics _ _ _)) ->
+                                buildTopGenericMap name generics
+                            _ -> return []
+                        elabEntity name (Just name) gMap [] Nothing
+
+            elabAction = do
+                ((), allInitInsts) <- gatherInstrs $ do
+                    modify' (setEsProjectedFlagSlots [] . setEsProjectedValues Map.empty)
+                    ensurePackageElaborated (AST.NSimple "standard")
+                    Decl.walkUseClause (AST.NSelected (AST.NSimple "standard") "all")
+                    mapM_ elabRUnit runits
+                    mapM_ elabTop finalTops
+                    synthesizeBranchEquations
+                    coalesceAssignments
+                optimizeSingleDrivers
+                addInitProcess allInitInsts
+                addResolutionProcess
+
+            optimizeSingleDrivers :: ElabM ()
+            optimizeSingleDrivers = do
+                s_drv <- get
+                let (singleDriversMap, multiDriversMap) =
+                        IM.partition (\drvs -> IM.size drvs <= 1) (esDrivers s_drv)
+                    singleDriverSubst =
+                        Map.fromList
+                            [ (driverIdx, sigIdx)
+                            | (sigIdx, drvs) <- IM.toList singleDriversMap
+                            , driverIdx <- IM.elems drvs
+                            , driverIdx /= sigIdx
+                            , driverIdx >= 0
+                            , sigIdx >= 0
+                            ]
+                    substitutedProcs
+                        | Map.null singleDriverSubst = esProcesses s_drv
+                        | otherwise = renameRegs singleDriverSubst (esProcesses s_drv)
+                    substitutedSubprogs
+                        | Map.null singleDriverSubst = esSubprogIR s_drv
+                        | otherwise = renameRegs singleDriverSubst (esSubprogIR s_drv)
+                    filteredResolutions =
+                        Map.filterWithKey
+                            (\sigIdx _ -> IM.member sigIdx multiDriversMap)
+                            (esResolutions s_drv)
+                modify' $
+                    setEsSubprogIR substitutedSubprogs
+                        . setEsProcesses substitutedProcs
+                        . setEsDrivers multiDriversMap
+                        . setEsResolutions filteredResolutions
+
+            addInitProcess :: [Instr] -> ElabM ()
+            addInitProcess allInitInsts = do
+                s <- get
+                let driverInitInsts =
+                        [ LoadConst val driverIdx
                         | (sigIdx, drivers) <- IM.toList (esDrivers s)
-                        , Just resFn <- [Map.lookup sigIdx (esResolutions s)]
+                        , driverIdx <- IM.elems drivers
+                        , let val = Map.findWithDefault (VInt 0) sigIdx (esInitialValues s)
                         ]
-                    allDrivers = concatMap IM.elems (IM.elems (esDrivers s))
-                unless (null resInsts) $ do
-                    let insts = resInsts ++ [Wait allDrivers Nothing, Jump (-(length resInsts + 1))]
-                        resProc =
+                    finalInitInsts = allInitInsts ++ driverInitInsts
+                unless (null finalInitInsts) $ do
+                    let insts = finalInitInsts ++ [Wait [] Nothing]
+                        newProc =
                             Process
-                                1
-                                ["resolution"]
+                                0
+                                ["initialization"]
                                 ProcRunning
                                 0
                                 (listArray (0, length insts - 1) insts)
@@ -345,174 +537,215 @@ elaborateRDesignState optimize config mTopLevel (RAST.RDesignFile runits) resMap
                                 IS.empty
                                 (esRegTypes s)
                                 (esRegWidths s)
-                    modify' $ \st -> setEsProcesses (resProc : esProcesses st) st
+                    modify' $ \st -> setEsProcesses (newProc : esProcesses st) st
 
-        (res, finalState) = runElabM elabAction emptyEnv initialState
+            addResolutionProcess :: ElabM ()
+            addResolutionProcess = do
+                s <- get
+                unless (Map.null (esResolutions s)) $ do
+                    let resInsts =
+                            [ Resolve (resolveKindFromIdent resFn) (IM.elems drivers) sigIdx
+                            | (sigIdx, drivers) <- IM.toList (esDrivers s)
+                            , Just resFn <- [Map.lookup sigIdx (esResolutions s)]
+                            ]
+                        allDrivers = concatMap IM.elems (IM.elems (esDrivers s))
+                    unless (null resInsts) $ do
+                        let insts =
+                                resInsts ++ [Wait allDrivers Nothing, Jump (-(length resInsts + 1))]
+                            resProc =
+                                Process
+                                    1
+                                    ["resolution"]
+                                    ProcRunning
+                                    0
+                                    (listArray (0, length insts - 1) insts)
+                                    (listArray (0, -1) [])
+                                    (listArray (0, -1) [])
+                                    (listArray (0, -1) [])
+                                    []
+                                    0
+                                    0
+                                    Nothing
+                                    IS.empty
+                                    (esRegTypes s)
+                                    (esRegWidths s)
+                        modify' $ \st -> setEsProcesses (resProc : esProcesses st) st
 
-        finalizeResult = (elabDesign, finalStateOut_)
-            where
-                elabDesign =
-                    ElaboratedDesign
-                        { edMemSize = totalProcMem
-                        , edProcesses = finalProcs
-                        , edSubprograms = subprogMapOut
-                        , edFileInfos = esFileInfos finalState_
-                        , edDrivers = esDrivers finalState_
-                        , edTraceMap = esTraceMap finalState_
-                        , edGlobalSyms =
-                            Map.fromList
-                                [ (path, reg)
-                                | (path, (reg, _, _)) <- Map.toList (esGlobalEnv finalState_)
-                                ]
-                        , edInitialValues = esInitialValues finalState_
-                        , edAttributes = esAttributes finalState_
-                        , edAMS =
-                            ElabAMSData
-                                { amsRawProcesses = esProcesses finalState_
-                                , amsQuantities = esQuantities finalState_
-                                , amsBranches = esBranches finalState_
-                                , amsDAEs = esDAEs finalState_
-                                , amsBranchDAEs = esBranchDAEs finalState_
-                                , amsNodePotentials = esNodePotentials finalState_
-                                , amsNodeContribs = esNodeContribs finalState_
-                                , amsTerminals = esTerminals finalState_
-                                , amsRefTerminals = esRefTerminals finalState_
-                                , amsLimits = esLimits finalState_
-                                , amsSlewDescs = esSlewDescs finalState_
-                                , amsRampDescs = esRampDescs finalState_
-                                , amsZtfDescs = esZtfDescs finalState_
-                                , amsAcSources = esAcSources finalState_
-                                , amsDotCanonical = esDotCanonical finalState_
-                                , amsDomainReg = esDomainReg finalState_
-                                , amsFreqReg = esFreqReg finalState_
-                                }
-                        }
-                finalState_ =
-                    setEsTraceMap (reverse (esTraceMap finalState))
-                        . overIrState
-                            ( \ir ->
-                                ir
-                                    { irProcesses = reverse (esProcesses finalState)
-                                    , irQuantities = reverse (esQuantities finalState)
-                                    , irBranches = reverse (esBranches finalState)
-                                    , irDAEs = reverse (esDAEs finalState)
-                                    , irBranchDAEs = reverse (esBranchDAEs finalState)
+            (res, finalState) = runElabM elabAction emptyEnv initialState
+
+            finalizeResult = (elabDesign, finalStateOut_)
+                where
+                    elabDesign =
+                        ElaboratedDesign
+                            { edMemSize = totalProcMem
+                            , edProcesses = finalProcs
+                            , edSubprograms = subprogMapOut
+                            , edFileInfos = esFileInfos finalState_
+                            , edDrivers = esDrivers finalState_
+                            , edTraceMap = esTraceMap finalState_
+                            , edGlobalSyms =
+                                Map.fromList
+                                    [ (path, reg)
+                                    | (path, (reg, _, _)) <- Map.toList (esGlobalEnv finalState_)
+                                    ]
+                            , edInitialValues = esInitialValues finalState_
+                            , edAttributes = esAttributes finalState_
+                            , edAMS =
+                                ElabAMSData
+                                    { amsRawProcesses = esProcesses finalState_
+                                    , amsQuantities = esQuantities finalState_
+                                    , amsBranches = esBranches finalState_
+                                    , amsDAEs = esDAEs finalState_
+                                    , amsBranchDAEs = esBranchDAEs finalState_
+                                    , amsNodePotentials = esNodePotentials finalState_
+                                    , amsNodeContribs = esNodeContribs finalState_
+                                    , amsTerminals = esTerminals finalState_
+                                    , amsRefTerminals = esRefTerminals finalState_
+                                    , amsLimits = esLimits finalState_
+                                    , amsSlewDescs = esSlewDescs finalState_
+                                    , amsRampDescs = esRampDescs finalState_
+                                    , amsZtfDescs = esZtfDescs finalState_
+                                    , amsAcSources = esAcSources finalState_
+                                    , amsDotCanonical = esDotCanonical finalState_
+                                    , amsDomainReg = esDomainReg finalState_
+                                    , amsFreqReg = esFreqReg finalState_
                                     }
-                            )
-                        $ finalState
-                finalStateOut_
-                    | optimize =
-                        setEsSubprogIR (optimizeSubprograms (esSubprogIR finalState_)) finalState_
-                    | otherwise = finalState_
-                subprogMapOut
-                    | optimize =
+                            }
+                    finalState_ =
+                        setEsTraceMap (reverse (esTraceMap finalState))
+                            . overIrState
+                                ( \ir ->
+                                    ir
+                                        { irProcesses = reverse (esProcesses finalState)
+                                        , irQuantities = reverse (esQuantities finalState)
+                                        , irBranches = reverse (esBranches finalState)
+                                        , irDAEs = reverse (esDAEs finalState)
+                                        , irBranchDAEs = reverse (esBranchDAEs finalState)
+                                        }
+                                )
+                            $ finalState
+                    finalStateOut_
+                        | optimize =
+                            setEsSubprogIR
+                                (optimizeSubprograms (esSubprogIR finalState_))
+                                finalState_
+                        | otherwise = finalState_
+                    subprogMapOut
+                        | optimize =
+                            Map.fromList
+                                [ (subRenderedName sub', sub')
+                                | sub' <- Map.elems (esSubprogIR finalStateOut_)
+                                ]
+                        | otherwise = subprogMap
+                    nextMem_initial = esNextMem finalState_
+                    daeInstructions = concat (esDAEs finalState_ ++ esBranchDAEs finalState_)
+                    daeRegs =
+                        concatMap
+                            (\inst -> getUses inst ++ maybe [] (: []) (getDef inst))
+                            daeInstructions
+                    amsExtraRegs =
+                        [ idx
+                        | qPath <- esQuantities finalState_
+                        , Just (idx, _, _) <- [Map.lookup qPath (esGlobalEnv finalState_)]
+                        ]
+                            ++ Map.elems (esNodePotentials finalState_)
+                            ++ Map.elems (esNodeContribs finalState_)
+                            ++ IM.keys (esDotCanonical finalState_)
+                            ++ IM.elems (esDotCanonical finalState_)
+                            ++ concatMap (\l -> [sldQuantity l, sldLimit l]) (esLimits finalState_)
+                            ++ concatMap
+                                (\s -> [slewSrc s, slewRise s, slewFall s, slewDest s])
+                                (esSlewDescs finalState_)
+                            ++ concatMap
+                                (\r -> [rampSig r, rampTr r, rampTf r, rampDest r])
+                                (esRampDescs finalState_)
+                            ++ concatMap
+                                (\z -> [ztfSrcReg z, ztfDestReg z])
+                                (esZtfDescs finalState_)
+                            ++ [esDomainReg finalState_ | esDomainReg finalState_ >= 0]
+                            ++ [esFreqReg finalState_ | esFreqReg finalState_ >= 0]
+                    fixedIndices =
+                        Set.fromList $
+                            [ slot
+                            | (idx, vt, cls) <- Map.elems (esGlobalEnv finalState_)
+                            , cls
+                                `elem` [ AST.ObjSignal
+                                       , AST.ObjTerminal
+                                       , AST.ObjQuantity
+                                       , AST.ObjConstant
+                                       , AST.ObjVariable
+                                       , AST.ObjFile
+                                       ]
+                            , slot <- [idx .. idx + typeSlotCount vt - 1]
+                            ]
+                                ++ filter (>= 0) (daeRegs ++ amsExtraRegs)
+                    tracedBaseSet = Set.fromList (map tsIndex (esTraceMap finalState_))
+                    tracedAllSlots =
+                        Set.fromList
+                            [ slot
+                            | (idx, vt, _) <- Map.elems (esGlobalEnv finalState_)
+                            , Set.member idx tracedBaseSet
+                            , slot <- [idx .. idx + typeSlotCount vt - 1]
+                            ]
+                    observableRoots =
+                        Set.unions
+                            [ tracedBaseSet
+                            , tracedAllSlots
+                            , Set.fromList (filter (>= 0) (daeRegs ++ amsExtraRegs))
+                            , Set.fromList (IM.keys (esFileInfos finalState_))
+                            ]
+                    subprogMap =
                         Map.fromList
                             [ (subRenderedName sub', sub')
-                            | sub' <- Map.elems (esSubprogIR finalStateOut_)
+                            | sub' <- Map.elems (esSubprogIR finalState_)
                             ]
-                    | otherwise = subprogMap
-                nextMem_initial = esNextMem finalState_
-                daeInstructions = concat (esDAEs finalState_ ++ esBranchDAEs finalState_)
-                daeRegs =
-                    concatMap
-                        (\inst -> getUses inst ++ maybe [] (: []) (getDef inst))
-                        daeInstructions
-                amsExtraRegs =
-                    [ idx
-                    | qPath <- esQuantities finalState_
-                    , Just (idx, _, _) <- [Map.lookup qPath (esGlobalEnv finalState_)]
-                    ]
-                        ++ Map.elems (esNodePotentials finalState_)
-                        ++ Map.elems (esNodeContribs finalState_)
-                        ++ IM.keys (esDotCanonical finalState_)
-                        ++ IM.elems (esDotCanonical finalState_)
-                        ++ concatMap (\l -> [sldQuantity l, sldLimit l]) (esLimits finalState_)
-                        ++ concatMap
-                            (\s -> [slewSrc s, slewRise s, slewFall s, slewDest s])
-                            (esSlewDescs finalState_)
-                        ++ concatMap
-                            (\r -> [rampSig r, rampTr r, rampTf r, rampDest r])
-                            (esRampDescs finalState_)
-                        ++ concatMap (\z -> [ztfSrcReg z, ztfDestReg z]) (esZtfDescs finalState_)
-                        ++ [esDomainReg finalState_ | esDomainReg finalState_ >= 0]
-                        ++ [esFreqReg finalState_ | esFreqReg finalState_ >= 0]
-                fixedIndices =
-                    Set.fromList $
-                        [ slot
-                        | (idx, vt, cls) <- Map.elems (esGlobalEnv finalState_)
-                        , cls
-                            `elem` [ AST.ObjSignal
-                                   , AST.ObjTerminal
-                                   , AST.ObjQuantity
-                                   , AST.ObjConstant
-                                   , AST.ObjVariable
-                                   , AST.ObjFile
-                                   ]
-                        , slot <- [idx .. idx + typeSlotCount vt - 1]
-                        ]
-                            ++ filter (>= 0) (daeRegs ++ amsExtraRegs)
-                tracedBaseSet = Set.fromList (map tsIndex (esTraceMap finalState_))
-                tracedAllSlots =
-                    Set.fromList
-                        [ slot
-                        | (idx, vt, _) <- Map.elems (esGlobalEnv finalState_)
-                        , Set.member idx tracedBaseSet
-                        , slot <- [idx .. idx + typeSlotCount vt - 1]
-                        ]
-                observableRoots =
-                    Set.unions
-                        [ tracedBaseSet
-                        , tracedAllSlots
-                        , Set.fromList (filter (>= 0) (daeRegs ++ amsExtraRegs))
-                        , Set.fromList (IM.keys (esFileInfos finalState_))
-                        ]
-                subprogMap =
-                    Map.fromList
-                        [(subRenderedName sub', sub') | sub' <- Map.elems (esSubprogIR finalState_)]
-                (nextMem, combinedProcessList) =
-                    optimizeElaboratedProcesses
-                        optimize
-                        (config /= TraceNone)
-                        nextMem_initial
-                        subprogMap
-                        fixedIndices
-                        observableRoots
-                        (esTraceMap finalState_)
-                        (esProcesses finalState_)
-                !globalRegTypes = esRegTypes finalState_
-                !globalRegWidths = esRegWidths finalState_
-                (totalProcMem, finalProcsRev) =
-                    foldl'
-                        ( \(currOffset, acc) p ->
-                            let req = max 100 (estimateSubprogramMemory p subprogMapOut * 2)
-                                !usedRegs = collectInstsRegs (elems (procInsts p))
-                                !pTypes = IM.restrictKeys globalRegTypes usedRegs
-                                !pWidths = IM.restrictKeys globalRegWidths usedRegs
-                                p' =
-                                    p
-                                        { procNextDynMem = currOffset
-                                        , procRegTypes = pTypes
-                                        , procRegWidths = pWidths
-                                        }
-                             in (currOffset + req, p' : acc)
-                        )
-                        (nextMem, [])
-                        combinedProcessList
-                finalProcs = reverse finalProcsRev
+                    (nextMem, combinedProcessList) =
+                        optimizeElaboratedProcesses
+                            optimize
+                            (config /= TraceNone)
+                            nextMem_initial
+                            subprogMap
+                            fixedIndices
+                            observableRoots
+                            (esTraceMap finalState_)
+                            (esProcesses finalState_)
+                    !globalRegTypes = esRegTypes finalState_
+                    !globalRegWidths = esRegWidths finalState_
+                    (totalProcMem, finalProcsRev) =
+                        foldl'
+                            ( \(currOffset, acc) p ->
+                                let req = max 100 (estimateSubprogramMemory p subprogMapOut * 2)
+                                    !usedRegs = collectInstsRegs (elems (procInsts p))
+                                    !pTypes = IM.restrictKeys globalRegTypes usedRegs
+                                    !pWidths = IM.restrictKeys globalRegWidths usedRegs
+                                    p' =
+                                        p
+                                            { procNextDynMem = currOffset
+                                            , procRegTypes = pTypes
+                                            , procRegWidths = pWidths
+                                            }
+                                 in (currOffset + req, p' : acc)
+                            )
+                            (nextMem, [])
+                            combinedProcessList
+                    finalProcs = reverse finalProcsRev
 
--- | Estimate the maximum stack memory needed for a process's subprogram calls.
--- This is a conservative estimate based on analyzing Call instructions.
--- Returns the estimated number of slots needed (params + locals for worst case).
+-- | Estimate the maximum stack memory needed for a process's subprogram calls
+-- by summing frame sizes across the transitive call graph (with cycle
+-- detection via a visited map).
 estimateSubprogramMemory :: ProcessG step frame -> Map.Map Text (SubprogramG step2) -> Int
 estimateSubprogramMemory proc subprogMap =
-    let insts = elems (procInsts proc)
-        calls = [target | Call target _ _ <- insts]
-        callMem target = case target of
-            UserSubprog _ n -> case Map.lookup n subprogMap of
-                Just sub -> subParamCount sub + subLocalCount sub
-                Nothing -> 0
-            NativeIntrinsic _ -> 0
-     in max 1 (sum [callMem c | c <- Set.toList $ Set.fromList calls])
+    max 1 (sum [frameSize sub | sub <- Map.elems reachable])
+  where
+    frameSize sub = subParamCount sub + subLocalCount sub
+    reachable = go Map.empty [target | Call target _ _ <- elems (procInsts proc)]
+    go seen [] = seen
+    go seen (UserSubprog _ n : rest)
+        | Map.member n seen = go seen rest
+        | Just sub <- Map.lookup n subprogMap =
+            let nextCalls = [t | Call t _ _ <- elems (subInsts sub)]
+             in go (Map.insert n sub seen) (nextCalls ++ rest)
+    go seen (_ : rest) = go seen rest
 
 -- | Implements compilation of a subprogram body.
 compileSubprogramImpl
@@ -526,13 +759,34 @@ compileSubprogramImpl
     -> [Located RAST.RSeqStmt]
     -> m IRSubprogram
 compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmts = do
+    callerEnv <- ask
     s <- get
-    let oldNextLocal = esNextLocalMem s
+    let mPtTag = protectedMethodCtx callerEnv s spec
+        -- Compute the rendered name using the same cache key logic as callers
+        -- (Expr.hs and Stmt.hs), so Call instructions and the IR map keys match.
+        mExpected = case spec of
+            AST.FuncSpec _ _ _ _ (Just _) _ -> mExpectedRetType
+            _ -> Nothing
+        cacheKey =
+            SubprogCacheKey
+                spec
+                actualTypes
+                genericsMap
+                mExpected
+                mPtTag
+                (eePkgCtx callerEnv)
+        renderedName = renderSubprogName cacheKey
+        nextPtCtx = do
+            _ <- mPtTag
+            (activePt, activeVarInfo, activeSpecs) <- eeProtectedCtx callerEnv
+            pure (activePt, activeVarInfo, spec : activeSpecs)
+        oldNextLocal = esNextLocalMem s
         oldEnv = esEnv s
         oldStatic = esStaticEnv s
         oldReturn = esReturnIdx s
         oldReturnType = esReturnType s
         oldObjTypes = esObjTypes s
+        oldAliases = neAliases (nameEnv s)
         oldExpected = esExpectedType s
         oldCache = esExprTypeCache s
         oldInferCache = esInferTypeCache s
@@ -554,6 +808,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
             ( \cs ->
                 cs
                     { csReturnType = Nothing
+                    , csReturnIdx = Nothing
                     , csExpectedType = Nothing
                     , csExprTypeCache = Map.empty
                     , csInferTypeCache = Map.empty
@@ -562,7 +817,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
             . overNameEnv
                 ( \ne ->
                     ne
-                        { neEnv = oldEnv
+                        { neEnv = Map.filter (>= 0) oldEnv
                         , neStaticEnv = Map.union (Map.mapKeys T.toLower genericsMap) oldStatic
                         , neObjTypes = oldObjTypes
                         }
@@ -580,6 +835,8 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
         ( \e ->
             e
                 { eeInSubprog = True
+                , eeInlining = False
+                , eeProtectedCtx = nextPtCtx
                 , eePath = [specName spec]
                 , eeInstPath = [specName spec]
                 }
@@ -609,18 +866,24 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                         return (mapped, remaining)
                 processFormal _ actualsRef = return ([], actualsRef)
 
+                lowerGenerics = Map.mapKeys T.toLower genericsMap
+
                 declareFormal :: (Text, ST.VType, ParamMode, Bool) -> m [ParamInfo]
                 declareFormal (name, vt, mode, isSig) = do
                     actualType <- derefTypeM vt
                     let slots = typeSlotCount actualType
+                        lowerName = T.toLower name
                     idx <- allocMemN slots
                     recordRegMeta idx vt
                     modify' $
                         overNameEnv
                             ( \ne ->
                                 ne
-                                    { neEnv = Map.insert (T.toLower name) idx (neEnv ne)
-                                    , neObjTypes = Map.insert (T.toLower name) vt (neObjTypes ne)
+                                    { neEnv = Map.insert lowerName idx (neEnv ne)
+                                    , neStaticEnv = case Map.lookup lowerName lowerGenerics of
+                                        Just val -> Map.insert lowerName val (neStaticEnv ne)
+                                        Nothing -> Map.delete lowerName (neStaticEnv ne)
+                                    , neObjTypes = Map.insert lowerName vt (neObjTypes ne)
                                     }
                             )
                     return (replicate slots (ParamInfo mode isSig))
@@ -716,6 +979,7 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                         , neStaticEnv = oldStatic
                         , neObjTypes = oldObjTypes
                         , neTypeEnv = oldTypeEnv
+                        , neAliases = oldAliases
                         }
                 )
             . overIrState
@@ -727,14 +991,6 @@ compileSubprogramImpl spec genericsMap actualTypes mExpectedRetType rdecls rstmt
                 )
             . setEsNextLocalMem oldNextLocal
     return sub
-    where
-        -- Compute the rendered name using the same cache key logic as callers
-        -- (Expr.hs and Stmt.hs), so Call instructions and the IR map keys match.
-        mExpected = case spec of
-            AST.FuncSpec _ _ _ _ (Just _) _ -> mExpectedRetType
-            _ -> Nothing
-        cacheKey = SubprogCacheKey spec actualTypes genericsMap mExpected
-        renderedName = renderSubprogName cacheKey
 
 -- | Catches elaboration errors and adds location context (file/line/col) if available.
 catchElabLoc :: ElabM a -> ElabM a
@@ -743,16 +999,18 @@ catchElabLoc action = catchError action $ \err -> do
     s <- get
     let loc = eeLoc env
         -- The current file context (eeFilePath) drifts to the *caller's* file
-        -- when elaboration descends into a subprogram body: the body's
-        -- statements update eeLoc to their own source spans but leave
-        -- eeFilePath stale (still the caller's file). Recover the owning
-        -- design unit's file by finding the unit whose span encloses the
-        -- error location, falling back to the (stale) current context.
-        file =
-            fromMaybe (eeFilePath env)
-                $ fmap snd
-                $ find (\(unitSpan, _) -> AST.spanContains unitSpan loc)
-                $ Map.toList (esUnitFilePaths s)
+        -- when elaboration descends into a non-protected subprogram body: the
+        -- body's statements update eeLoc to their own source spans but leave
+        -- eeFilePath stale (still the caller's file). Protected-type method
+        -- inlining explicitly updates eeFilePath to the defining package's file,
+        -- so prefer it there and avoid misattributing overlapping line spans.
+        file
+            | eeInlining env && not (null (eeFilePath env)) = eeFilePath env
+            | otherwise =
+                fromMaybe (eeFilePath env)
+                    $ fmap snd
+                    $ find (\(unitSpan, _) -> AST.spanContains unitSpan loc)
+                    $ Map.toList (esUnitFilePaths s)
         line = slLine (spanStart loc)
         col = slCol (spanStart loc)
         annotatedErr

@@ -6,7 +6,7 @@ package env is
     constant tool_vendor  : string := "Zeno";
     constant tool_name    : string := "zeno";
     constant tool_edition : string := "standard";
-    constant tool_version : string := "0.3.0.0";
+    constant tool_version : string := "0.4.0.0";
 
     type time_record is record
         year: integer;
@@ -45,6 +45,7 @@ package env is
     function to_string(t: time_record; format: string) return string;
     function to_string(t: time_record; format: integer) return string;
     function to_string(value: real) return string;
+    function to_string(value: real; digits: natural) return string;
     function to_string(value: integer) return string;
     function to_string(value: boolean) return string;
     impure function FILE_NAME return string;
@@ -57,7 +58,9 @@ package env is
     impure function get_call_path return call_path_vector_ptr;
     function to_string(value: call_path_element) return string;
     function to_string(value: call_path_vector) return string;
+    function to_string(value: call_path_vector; separator: string) return string;
     function to_string(value: call_path_vector_ptr) return string;
+    function to_string(value: call_path_vector_ptr; separator: string) return string;
     impure function IsVhdlAssertFailed return boolean;
     impure function IsVhdlAssertFailed(level: severity_level) return boolean;
     impure function GetVhdlAssertCount return natural;
@@ -91,6 +94,7 @@ package body env is
     function to_string(t: time_record; format: string) return string is begin return ""; end;
     function to_string(t: time_record; format: integer) return string is begin return ""; end;
     function to_string(value: real) return string is begin return ""; end;
+    function to_string(value: real; digits: natural) return string is begin return ""; end;
     function to_string(value: integer) return string is begin return ""; end;
     function to_string(value: boolean) return string is begin return ""; end;
     impure function FILE_NAME return string is begin return ""; end;
@@ -103,7 +107,9 @@ package body env is
     impure function get_call_path return call_path_vector_ptr is begin return null; end;
     function to_string(value: call_path_element) return string is begin return ""; end;
     function to_string(value: call_path_vector) return string is begin return ""; end;
+    function to_string(value: call_path_vector; separator: string) return string is begin return ""; end;
     function to_string(value: call_path_vector_ptr) return string is begin return ""; end;
+    function to_string(value: call_path_vector_ptr; separator: string) return string is begin return ""; end;
     impure function IsVhdlAssertFailed return boolean is begin return false; end;
     impure function IsVhdlAssertFailed(level: severity_level) return boolean is begin return false; end;
     impure function GetVhdlAssertCount return natural is begin return 0; end;

@@ -16,9 +16,11 @@ module LibraryTest
 where
 
 -- Standard libraries
-import Control.Exception (bracket)
+import Control.Exception (ErrorCall (..), bracket, evaluate, try)
 import Data.Char (toLower)
+import Data.List (isInfixOf)
 -- External libraries
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import System.Directory
@@ -33,6 +35,7 @@ import Zeno
     , ElaboratedDesign (..)
     , LibSearchEntry (..)
     , LibraryLoadError (..)
+    , ParsedDesign (..)
     , ParsedUnit (..)
     , TraceConfig (..)
     , analyzeDesignWithLibraries
@@ -77,7 +80,9 @@ runLibraryTests = do
     r10 <- testDirectQualifiedPkgDependency
     r11 <- testMultiUnitFileCycleBreak
     r12 <- testOrderLibrarySegmentsCrossLib
-    return [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12]
+    r13 <- testQualifiedProtectedTypeLookup
+    r14 <- testPkgFilePathsNoSpanCollision
+    return [r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14]
 
 checkBool :: String -> Bool -> IO Bool
 checkBool name True = putStrLn ("PASS: [" ++ name ++ "]") >> pure True
@@ -448,3 +453,131 @@ testOrderLibrarySegmentsCrossLib = do
             checkBool "orderLibrarySegmentsCrossLib" $
                 libOrder == ["liba", "libb", "work"]
                     && resVal == Just (VInt 42)
+
+testQualifiedProtectedTypeLookup :: IO Bool
+testQualifiedProtectedTypeLookup = do
+    uGen <-
+        mustParse
+            "sb_gen.vhd"
+            "package sb_gen_pkg is\n\
+            \  generic (type item_t);\n\
+            \  type sb_ptype is protected\n\
+            \    procedure push(x : item_t);\n\
+            \    impure function pop return item_t;\n\
+            \  end protected;\n\
+            \end package;\n\
+            \package body sb_gen_pkg is\n\
+            \  type sb_ptype is protected body\n\
+            \    variable v : item_t;\n\
+            \    procedure push(x : item_t) is begin v := x; end procedure;\n\
+            \    impure function pop return item_t is begin return v; end function;\n\
+            \  end protected body;\n\
+            \end package body;"
+    uInst <-
+        mustParse
+            "sb_int.vhd"
+            "package sb_int_pkg is new work.sb_gen_pkg\n\
+            \  generic map (item_t => integer);"
+    uTb <-
+        mustParse
+            "tb.vhd"
+            "library libpt;\n\
+            \entity qual_pt_tb is end entity;\n\
+            \architecture sim of qual_pt_tb is\n\
+            \  signal out_v : integer := 0;\n\
+            \begin\n\
+            \  process\n\
+            \    variable sb : libpt.sb_int_pkg.sb_ptype;\n\
+            \  begin\n\
+            \    sb.push(42);\n\
+            \    out_v <= sb.pop;\n\
+            \    wait;\n\
+            \  end process;\n\
+            \end architecture;"
+    let orderedSegs = orderLibrarySegments [("libpt", [uGen, uInst]), ("work", [uTb])]
+    case analyzeMultiLibraryDesign orderedSegs defaultSymbolTable of
+        Left (_, _, err) -> do
+            putStrLn $ "FAIL: [qualifiedProtectedTypeLookup] " ++ show err
+            pure False
+        Right analyzed -> do
+            let ed = elaborate True TraceAll (Just "qual_pt_tb") analyzed
+            lowered <- buildLoweredDesignIO ed
+            mem <-
+                newMemoryPoolWithVecs
+                    (0, fromIntegral (ldStaticMemSize lowered + 1000))
+                    (ldVecLayout lowered)
+            initMemoryPoolVecs mem (ldInitVecValues lowered)
+            simState0 <- compileSimStateFromLowered lowered
+            simState1 <- initAMSStateFromLowered mem lowered simState0
+            _finalState <- runSimulation mem 1000 (simState1{simTracing = False})
+            resVal <- case findSourceRegisterLowered lowered "qual_pt_tb.out_v" of
+                Just idx -> Just <$> readMemPool mem idx
+                Nothing -> pure Nothing
+            checkBool "qualifiedProtectedTypeLookup" (resVal == Just (VInt 42))
+
+testPkgFilePathsNoSpanCollision :: IO Bool
+testPkgFilePathsNoSpanCollision = do
+    uA <-
+        mustParse
+            "pt_a_file.vhd"
+            "package pt_a_pkg is\n\
+            \  type pt_a is protected\n\
+            \    procedure boom;\n\
+            \  end protected;\n\
+            \end package;\n\
+            \package body pt_a_pkg is\n\
+            \  type pt_a is protected body\n\
+            \    procedure boom is\n\
+            \      variable s : string(1 to 4);\n\
+            \    begin\n\
+            \      s := to_string(3.14, \"bad\");\n\
+            \    end procedure;\n\
+            \  end protected body;\n\
+            \end package body;"
+    uB <-
+        mustParse
+            "pt_b_file.vhd"
+            "package pt_b_pkg is\n\
+            \  type pt_b is protected\n\
+            \    procedure call_a;\n\
+            \  end protected;\n\
+            \end package;\n\
+            \package body pt_b_pkg is\n\
+            \  use work.pt_a_pkg.all;\n\
+            \  shared variable a : pt_a;\n\
+            \  type pt_b is protected body\n\
+            \    procedure call_a is\n\
+            \    begin\n\
+            \      a.boom;\n\
+            \    end procedure;\n\
+            \  end protected body;\n\
+            \end package body;"
+    uTb <-
+        mustParse
+            "pt_tb.vhd"
+            "use work.pt_b_pkg.all;\n\
+            \entity pt_err_tb is end entity;\n\
+            \architecture sim of pt_err_tb is\n\
+            \  shared variable b : pt_b;\n\
+            \begin\n\
+            \  process begin\n\
+            \    b.call_a;\n\
+            \    wait;\n\
+            \  end process;\n\
+            \end architecture;"
+    let pd = assembleParsedDesign [uA, uB, uTb]
+        mapOk =
+            Map.lookup "pt_a_pkg" (pdPkgFilePaths pd) == Just "pt_a_file.vhd"
+                && Map.lookup "pt_b_pkg" (pdPkgFilePaths pd) == Just "pt_b_file.vhd"
+    case analyzeMultiLibraryDesign [("work", [uA, uB, uTb])] defaultSymbolTable of
+        Left (_, _, err) -> do
+            putStrLn $ "FAIL: [pkgFilePathsNoSpanCollision] " ++ show err
+            pure False
+        Right analyzed -> do
+            res <- try (evaluate (elaborate True TraceAll (Just "pt_err_tb") analyzed))
+            let errOk = case res of
+                    Left (ErrorCall msg) ->
+                        "pt_a_file.vhd:11:" `isInfixOf` msg
+                            && not ("pt_b_file.vhd" `isInfixOf` msg)
+                    Right _ -> False
+            checkBool "pkgFilePathsNoSpanCollision" (mapOk && errOk)

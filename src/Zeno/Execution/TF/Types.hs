@@ -4,8 +4,9 @@
 -- |
 -- Module      : Zeno.Execution.TF.Types
 -- Description : Core data types for Small-Signal DC Transfer Function analysis
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Defines configuration and result records for DC small-signal transfer

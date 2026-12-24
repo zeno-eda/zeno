@@ -51,6 +51,7 @@ module Zeno.Elaboration.Types
     , ElabState (..)
     , NameEnvState (..)
     , UnitEnvState (..)
+    , ProtectedLocalEnv (..)
     , ProtectedEnvState (..)
     , IrState (..)
     , CacheState (..)
@@ -76,11 +77,16 @@ module Zeno.Elaboration.Types
     , esPackageBodies
     , esArchs
     , esConfigs
+    , esContexts
+    , esEntityCtxItems
+    , esArchCtxItems
     , esCompConfigs
     , esUnitFilePaths
+    , esPkgFilePaths
     , esProtectedBodies
     , esProtectedSubprogs
     , esProtectedInstances
+    , esProtectedEnvs
     , esNextMem
     , esNextProc
     , esInstrs
@@ -161,11 +167,13 @@ module Zeno.Elaboration.Types
     , setEsPackageBodies
     , setEsArchs
     , setEsConfigs
+    , setEsContexts
     , setEsCompConfigs
     , setEsUnitFilePaths
     , setEsProtectedBodies
     , setEsProtectedSubprogs
     , setEsProtectedInstances
+    , setEsProtectedEnvs
     , setEsNextMem
     , setEsNextProc
     , setEsInstrs
@@ -391,10 +399,35 @@ data UnitEnvState = UnitEnvState
       -- ^ Architecture bodies mapped by entity.
     , ueConfigs :: !(Map.Map AST.Ident (AST.Located RAST.RDesignUnit))
       -- ^ Configuration declarations.
+    , ueContexts :: !(Map.Map AST.Ident [AST.Located AST.ContextItem])
+      -- ^ Context declarations.
+    , ueEntityCtxItems :: !(Map.Map AST.Ident [AST.Located AST.ContextItem])
+      -- ^ Context items (library/use/context) immediately preceding each entity.
+    , ueArchCtxItems :: !(Map.Map (AST.Ident, AST.Ident) [AST.Located AST.ContextItem])
+      -- ^ Context items immediately preceding each @(entity, arch)@ body.
     , ueCompConfigs :: !(Map.Map AST.Ident (AST.InstUnit, [RAST.RAssocElem], [RAST.RAssocElem]))
       -- ^ Component configurations.
     , ueUnitFilePaths :: !(Map.Map AST.SrcSpan FilePath)
       -- ^ Design unit source file mapping.
+    , uePkgFilePaths :: !(Map.Map AST.Ident FilePath)
+      -- ^ Lowercase package name to defining source file mapping.
+    }
+    deriving (Show)
+
+-- | Local non-variable declarations captured from a protected type body.
+data ProtectedLocalEnv = ProtectedLocalEnv
+    { pleTypeEnv :: !(Map.Map AST.Ident ST.VType)
+      -- ^ Types and subtypes declared in the protected body.
+    , pleStaticEnv :: !(Map.Map AST.Ident Value)
+      -- ^ Static constants and enum literals declared in the protected body.
+    , pleObjTypes :: !(Map.Map AST.Ident ST.VType)
+      -- ^ Object and enum-literal types declared in the protected body.
+    , pleSubtypes :: !(Map.Map AST.Ident AST.Ident)
+      -- ^ Subtype-to-base-type mappings declared in the protected body.
+    , pleSubprogEnv :: !(Map.Map AST.Ident AST.Ident)
+      -- ^ Subprogram aliases declared in the protected body.
+    , pleAliases :: !(Map.Map AST.Ident AST.Name)
+      -- ^ Object aliases declared in the protected body.
     }
     deriving (Show)
 
@@ -406,6 +439,8 @@ data ProtectedEnvState = ProtectedEnvState
       -- ^ Protected subprograms.
     , peProtectedInstances :: !(Map.Map InstanceKey (Map.Map Text (MemIndex, ST.VType)))
       -- ^ Protected object instances.
+    , peProtectedEnvs :: !(Map.Map AST.Ident ProtectedLocalEnv)
+      -- ^ Local non-variable declaration environments captured per protected body.
     }
     deriving (Show)
 
@@ -610,6 +645,12 @@ data SubprogCacheKey = SubprogCacheKey
       -- ^ Static generic association values.
     , ckExpectedType :: !(Maybe ST.VType)
       -- ^ Expected return type (only relevant for functions).
+    , ckProtectedCtx :: !(Maybe (AST.Ident, [MemIndex]))
+      -- ^ Active protected-type instance context @(lowerTypeName, varSlots)@
+      -- when compiling a sibling method of a protected type.
+    , ckPkgCtx :: !(Maybe AST.Ident)
+      -- ^ Active package instance context isolating subprograms from
+      -- distinct instantiations of the same generic package.
     }
     deriving (Show, Eq, Ord)
 
@@ -661,6 +702,12 @@ data ElabEnv = ElabEnv
       -- ^ Current file path context.
     , eeInlining :: !Bool
       -- ^ Whether we are currently inlining a subprogram body.
+    , eeProtectedCtx
+        :: !(Maybe (AST.Ident, Map.Map Text (MemIndex, ST.VType), [AST.SubprogSpec]))
+      -- ^ Active protected-type method context for unqualified sibling calls:
+      -- @(typeName, instanceVarMap, activeCallSpecs)@.
+    , eePkgCtx :: !(Maybe AST.Ident)
+      -- ^ Active package instance name set by 'withPackageContext'.
     }
     deriving (Show)
 
@@ -806,6 +853,20 @@ esConfigs :: ElabState -> Map.Map AST.Ident (AST.Located RAST.RDesignUnit)
 esConfigs = ueConfigs . unitEnv
 {-# INLINE esConfigs #-}
 
+esContexts :: ElabState -> Map.Map AST.Ident [AST.Located AST.ContextItem]
+esContexts = ueContexts . unitEnv
+{-# INLINE esContexts #-}
+
+-- | Context items preceding each entity declaration.
+esEntityCtxItems :: ElabState -> Map.Map AST.Ident [AST.Located AST.ContextItem]
+esEntityCtxItems = ueEntityCtxItems . unitEnv
+{-# INLINE esEntityCtxItems #-}
+
+-- | Context items preceding each @(entity, arch)@ body.
+esArchCtxItems :: ElabState -> Map.Map (AST.Ident, AST.Ident) [AST.Located AST.ContextItem]
+esArchCtxItems = ueArchCtxItems . unitEnv
+{-# INLINE esArchCtxItems #-}
+
 -- | Component configurations.
 esCompConfigs :: ElabState -> Map.Map AST.Ident (AST.InstUnit, [RAST.RAssocElem], [RAST.RAssocElem])
 esCompConfigs = ueCompConfigs . unitEnv
@@ -815,6 +876,11 @@ esCompConfigs = ueCompConfigs . unitEnv
 esUnitFilePaths :: ElabState -> Map.Map AST.SrcSpan FilePath
 esUnitFilePaths = ueUnitFilePaths . unitEnv
 {-# INLINE esUnitFilePaths #-}
+
+-- | Lowercase package name to defining source file mapping.
+esPkgFilePaths :: ElabState -> Map.Map AST.Ident FilePath
+esPkgFilePaths = uePkgFilePaths . unitEnv
+{-# INLINE esPkgFilePaths #-}
 
 -- | Protected type bodies.
 esProtectedBodies :: ElabState -> Map.Map AST.Ident [AST.Located AST.Decl]
@@ -830,6 +896,10 @@ esProtectedSubprogs = peProtectedSubprogs . protectedEnv
 esProtectedInstances :: ElabState -> Map.Map InstanceKey (Map.Map Text (MemIndex, ST.VType))
 esProtectedInstances = peProtectedInstances . protectedEnv
 {-# INLINE esProtectedInstances #-}
+
+esProtectedEnvs :: ElabState -> Map.Map AST.Ident ProtectedLocalEnv
+esProtectedEnvs = peProtectedEnvs . protectedEnv
+{-# INLINE esProtectedEnvs #-}
 
 -- | Next available global memory index.
 esNextMem :: ElabState -> MemIndex
@@ -1244,6 +1314,11 @@ setEsConfigs :: Map.Map AST.Ident (AST.Located RAST.RDesignUnit) -> ElabState ->
 setEsConfigs v s = s{unitEnv = (unitEnv s){ueConfigs = v}}
 {-# INLINE setEsConfigs #-}
 
+-- | Set 'esContexts'.
+setEsContexts :: Map.Map AST.Ident [AST.Located AST.ContextItem] -> ElabState -> ElabState
+setEsContexts v s = s{unitEnv = (unitEnv s){ueContexts = v}}
+{-# INLINE setEsContexts #-}
+
 -- | Set 'esCompConfigs'.
 setEsCompConfigs
     :: Map.Map AST.Ident (AST.InstUnit, [RAST.RAssocElem], [RAST.RAssocElem])
@@ -1273,6 +1348,11 @@ setEsProtectedInstances
     :: Map.Map InstanceKey (Map.Map Text (MemIndex, ST.VType)) -> ElabState -> ElabState
 setEsProtectedInstances v s = s{protectedEnv = (protectedEnv s){peProtectedInstances = v}}
 {-# INLINE setEsProtectedInstances #-}
+
+-- | Set 'esProtectedEnvs'.
+setEsProtectedEnvs :: Map.Map AST.Ident ProtectedLocalEnv -> ElabState -> ElabState
+setEsProtectedEnvs v s = s{protectedEnv = (protectedEnv s){peProtectedEnvs = v}}
+{-# INLINE setEsProtectedEnvs #-}
 
 -- | Set 'esNextMem'.
 setEsNextMem :: MemIndex -> ElabState -> ElabState
@@ -1763,7 +1843,8 @@ emitConst val = do
 
 -- | Construct an empty, default elaboration environment.
 emptyEnv :: ElabEnv
-emptyEnv = ElabEnv [] [] False (AST.SrcSpan (AST.SrcLoc 0 0) (AST.SrcLoc 0 0)) "" False
+emptyEnv =
+    ElabEnv [] [] False (AST.SrcSpan (AST.SrcLoc 0 0) (AST.SrcLoc 0 0)) "" False Nothing Nothing
 
 -- | Construct an empty, default elaboration state.
 emptyState :: ElabState
@@ -1792,14 +1873,19 @@ emptyState =
                 , uePackageBodies = Map.empty
                 , ueArchs = Map.empty
                 , ueConfigs = Map.empty
+                , ueContexts = Map.empty
+                , ueEntityCtxItems = Map.empty
+                , ueArchCtxItems = Map.empty
                 , ueCompConfigs = Map.empty
                 , ueUnitFilePaths = Map.empty
+                , uePkgFilePaths = Map.empty
                 }
         , protectedEnv =
             ProtectedEnvState
                 { peProtectedBodies = Map.empty
                 , peProtectedSubprogs = Map.empty
                 , peProtectedInstances = Map.empty
+                , peProtectedEnvs = Map.empty
                 }
         , irState =
             IrState

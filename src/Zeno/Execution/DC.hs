@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.DC
 -- Description : DC Parameter Sweep Analysis engine
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements DC Parameter Sweep Analysis for IEEE 1076.1 VHDL-AMS.

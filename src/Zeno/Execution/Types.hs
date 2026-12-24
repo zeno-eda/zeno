@@ -115,6 +115,8 @@ module Zeno.Execution.Types
     , SimState (..)
     , readSimStop
     , setSimStop
+    , readSimExitCode
+    , setSimExitCode
     , readSimAssertFailed
     , setSimAssertFailed
     , readSimAssertCounts
@@ -177,6 +179,8 @@ module Zeno.Execution.Types
     , readGCHeap
     , writeGCHeap
     , freeGCHeap
+    , setGCHeapBounds
+    , getGCHeapBounds
 
       -- * Domain Type Aliases
     , ProcessSet
@@ -1482,6 +1486,8 @@ data SimState = SimState
       -- ^ Global subprogram definitions indexed by text name (compatibility fallback).
     , simStop :: !(IORef Bool)
       -- ^ Whether the simulation was explicitly stopped.
+    , simExitCode :: !(IORef (Maybe Int))
+      -- ^ Explicit exit status supplied to @std.env.stop@\/@finish@.
     , simFileInfos :: !FileInfoMap
       -- ^ Association of files to their information.
     , simFileHandles :: !FileHandleMap
@@ -1547,6 +1553,7 @@ dummySimState =
         , simSubprogs = IM.empty
         , simSubprogByName = Map.empty
         , simStop = unsafePerformIO (newIORef False)
+        , simExitCode = unsafePerformIO (newIORef Nothing)
         , simFileInfos = IM.empty
         , simFileHandles = FileHandleMap Map.empty
         , simNextFileHandle = 0
@@ -1566,6 +1573,16 @@ readSimStop = readIORef . simStop
 {-# INLINE setSimStop #-}
 setSimStop :: SimState -> IO ()
 setSimStop s = writeIORef (simStop s) True
+
+-- | Read any explicit exit code set by @std.env.stop(status)@\/@finish(status)@.
+{-# INLINE readSimExitCode #-}
+readSimExitCode :: SimState -> IO (Maybe Int)
+readSimExitCode = readIORef . simExitCode
+
+-- | Record an explicit exit code from @std.env.stop(status)@\/@finish(status)@.
+{-# INLINE setSimExitCode #-}
+setSimExitCode :: SimState -> Int -> IO ()
+setSimExitCode s code = writeIORef (simExitCode s) (Just code)
 
 -- | Read whether any assertion with severity >= error has failed.
 {-# INLINE readSimAssertFailed #-}
@@ -1622,6 +1639,7 @@ drainNextDeltaComplex s = do
 data GCHeap = GCHeap
     { heapObjects :: !(IORef (IM.IntMap (IOArray Int Value)))
     , heapNextId :: !(IORef HeapRef)
+    , heapBounds :: !(IORef (IM.IntMap (Int, Bool)))
     }
 
 -- | Create a new empty 'GCHeap' starting object IDs at @1@ (@0@ = @null@).
@@ -1629,11 +1647,12 @@ newGCHeap :: IO GCHeap
 newGCHeap = do
     objs <- newIORef IM.empty
     nextId <- newIORef 1
-    return $ GCHeap objs nextId
+    bnds <- newIORef IM.empty
+    return $ GCHeap objs nextId bnds
 
 -- | Allocate a new GC heap object initialized with the supplied slot values.
 allocGCHeap :: GCHeap -> [Value] -> IO HeapRef
-allocGCHeap (GCHeap objsRef nextRef) vals = do
+allocGCHeap (GCHeap objsRef nextRef _) vals = do
     hid <- readIORef nextRef
     writeIORef nextRef (hid + 1)
     let cnt = max 1 (length vals)
@@ -1647,7 +1666,7 @@ allocGCHeap (GCHeap objsRef nextRef) vals = do
 allocGCHeapFromMem :: MemoryPool -> MemIndex -> Int -> IO HeapRef
 allocGCHeapFromMem mem !src !cnt = do
     let slotCnt = max 1 cnt
-        (GCHeap objsRef nextRef) = mpHeap mem
+        (GCHeap objsRef nextRef _) = mpHeap mem
     hid <- readIORef nextRef
     writeIORef nextRef (hid + 1)
     arr <- newArray (0, slotCnt - 1) VNull
@@ -1660,7 +1679,7 @@ allocGCHeapFromMem mem !src !cnt = do
 -- | Read slot @off@ from heap object @hid@ (returns 'VNull' for null or invalid refs).
 readGCHeap :: GCHeap -> HeapRef -> Int -> IO Value
 readGCHeap _ 0 _ = return VNull
-readGCHeap (GCHeap objsRef _) !hid !off = do
+readGCHeap (GCHeap objsRef _ _) !hid !off = do
     objs <- readIORef objsRef
     case IM.lookup hid objs of
         Just arr -> readArray arr off
@@ -1669,17 +1688,30 @@ readGCHeap (GCHeap objsRef _) !hid !off = do
 -- | Write @val@ to slot @off@ of heap object @hid@.
 writeGCHeap :: GCHeap -> HeapRef -> Int -> Value -> IO ()
 writeGCHeap _ 0 _ _ = return ()
-writeGCHeap (GCHeap objsRef _) !hid !off val = do
+writeGCHeap (GCHeap objsRef _ _) !hid !off val = do
     objs <- readIORef objsRef
     case IM.lookup hid objs of
         Just arr -> writeArray arr off val
         Nothing -> return ()
 
+-- | Record array @(leftBound, isDownto)@ metadata for a GC heap allocation.
+setGCHeapBounds :: GCHeap -> HeapRef -> Int -> Bool -> IO ()
+setGCHeapBounds _ 0 _ _ = return ()
+setGCHeapBounds (GCHeap _ _ bndsRef) !hid !lo !bd =
+    modifyIORef' bndsRef (IM.insert hid (lo, bd))
+
+-- | Look up array @(leftBound, isDownto)@ metadata for a GC heap allocation.
+getGCHeapBounds :: GCHeap -> HeapRef -> IO (Maybe (Int, Bool))
+getGCHeapBounds _ 0 = return Nothing
+getGCHeapBounds (GCHeap _ _ bndsRef) !hid =
+    IM.lookup hid <$> readIORef bndsRef
+
 -- | Release a heap object from the GC heap (no-op for null).
 freeGCHeap :: GCHeap -> HeapRef -> IO ()
 freeGCHeap _ 0 = return ()
-freeGCHeap (GCHeap objsRef _) !hid =
+freeGCHeap (GCHeap objsRef _ bndsRef) !hid = do
     modifyIORef' objsRef (IM.delete hid)
+    modifyIORef' bndsRef (IM.delete hid)
 
 -- | The Memory Pool stores unboxed scalars, boxed composite values, and
 -- a flat mutable next-delta buffer for zero-allocation signal updates.

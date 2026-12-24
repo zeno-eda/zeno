@@ -61,6 +61,7 @@ data AnalyzedDesign = AnalyzedDesign
     { adDesignFile :: !DesignFile
     , adRDesignFile :: !RDesignFile
     , adUnitFilePaths :: !(Map.Map SrcSpan FilePath)
+    , adPkgFilePaths :: !(Map.Map Ident FilePath)
     , adSymbolTable :: !SymbolTable
     , adResolutions :: !ResolutionMap
     }
@@ -101,6 +102,7 @@ analyzeDecoratedDesign pd initSt = do
             { adDesignFile = df
             , adRDesignFile = designFileToRDesignFile resMap df
             , adUnitFilePaths = pdUnitFilePaths pd
+            , adPkgFilePaths = pdPkgFilePaths pd
             , adSymbolTable = st'
             , adResolutions = resMap
             }
@@ -138,6 +140,7 @@ analyzeMultiLibraryDesign segments initSt = do
             { adDesignFile = df
             , adRDesignFile = designFileToRDesignFile resMapFinal df
             , adUnitFilePaths = pdUnitFilePaths combinedDec
+            , adPkgFilePaths = pdPkgFilePaths combinedDec
             , adSymbolTable = stFinal
             , adResolutions = resMapFinal
             }

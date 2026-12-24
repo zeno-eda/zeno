@@ -94,12 +94,14 @@ import Zeno.Semantic.Stmt
     )
 import Zeno.Semantic.SymbolTable
     ( SymbolTable (..)
+    , appendRootUsed
     , currentScope
     , insertSymbol
     , lookupSymbol
     , popScope
     , pushScope
     , rootScope
+    , setRootUsed
     )
 import Zeno.Semantic.Types
     ( FormalSpec
@@ -122,7 +124,16 @@ instance Analyze a => Analyze (Located a) where
     analyze (L sp item) = atSpan sp (analyze item)
 
 instance Analyze DesignFile where
-    analyze (DesignFile units) = mapM_ analyze units
+    analyze (DesignFile units) = do
+        baseUsed <- gets (scUsed . rootScope)
+        let go [] = pure ()
+            go (lu@(L _ u) : rest) = case u of
+                CtxItem _ -> analyze lu >> go rest
+                _ -> do
+                    analyze lu
+                    modify' (setRootUsed baseUsed)
+                    go rest
+        go units
 
 -- | Default libraries visible without an explicit library clause.
 defaultVisibleLibs :: Set.Set Ident
@@ -217,6 +228,7 @@ instance Analyze DesignUnit where
             $ throwError
             $ "Duplicate entity declaration: " ++ T.unpack name
         let entLibs = stVisibleLibs st0
+            entUsed = scUsed (rootScope st0)
         modify' pushScope
         modify'
             (insertSymbol (SymbolInfo name (VInterface Nothing) (SKEntity [] []) Nothing Nothing))
@@ -235,7 +247,13 @@ instance Analyze DesignUnit where
                     (Just entityScope)
                     Nothing
         modify' $ \s ->
-            insertSymbol entityInfo (s{stUnitLibs = Map.insert lowerName entLibs (stUnitLibs s)})
+            insertSymbol
+                entityInfo
+                ( s
+                    { stUnitLibs = Map.insert lowerName entLibs (stUnitLibs s)
+                    , stUnitUsed = Map.insert lowerName entUsed (stUnitUsed s)
+                    }
+                )
         resetVisibleLibs
     analyze (ArchBody archName entityName decls stmts) = do
         st <- get
@@ -258,12 +276,14 @@ instance Analyze DesignUnit where
                 ++ T.unpack entityName
                 ++ "'"
         let inheritedLibs = Map.findWithDefault Set.empty (T.toLower entityName) (stUnitLibs st)
+            inheritedUsed = Map.findWithDefault [] (T.toLower entityName) (stUnitUsed st)
         modify' $ \s ->
-            collectConcTree archKey stmts $
-                s
-                    { stArchs = Set.insert archKey (stArchs s)
-                    , stVisibleLibs = Set.union (stVisibleLibs s) inheritedLibs
-                    }
+            appendRootUsed inheritedUsed $
+                collectConcTree archKey stmts $
+                    s
+                        { stArchs = Set.insert archKey (stArchs s)
+                        , stVisibleLibs = Set.union (stVisibleLibs s) inheritedLibs
+                        }
         archScope <- withParentAndCheckedScope mScope $ do
             modify'
                 ( insertSymbol
@@ -406,6 +426,7 @@ instance Analyze DesignUnit where
                  in foldl' step st1 concStmts
     analyze (PackageDecl name generics decls) = do
         pkgLibs <- gets stVisibleLibs
+        pkgUsed <- gets (scUsed . rootScope)
         modify' pushScope
         modify' (insertSymbol (SymbolInfo name (VInterface Nothing) (SKPackage []) Nothing Nothing))
         gInfos <- maybe (pure []) (concatMapM (analyzeAndCollectIntf False)) generics
@@ -422,7 +443,11 @@ instance Analyze DesignUnit where
         modify' $ \s ->
             insertSymbol
                 pkgInfo
-                (s{stUnitLibs = Map.insert (T.toLower name) pkgLibs (stUnitLibs s)})
+                ( s
+                    { stUnitLibs = Map.insert (T.toLower name) pkgLibs (stUnitLibs s)
+                    , stUnitUsed = Map.insert (T.toLower name) pkgUsed (stUnitUsed s)
+                    }
+                )
         resetVisibleLibs
     analyze (PackageBody name decls) = do
         st <- get
@@ -435,10 +460,15 @@ instance Analyze DesignUnit where
             Just pkgSym -> do
                 let mScope = symScope pkgSym
                     inheritedLibs = Map.findWithDefault Set.empty (T.toLower name) (stUnitLibs st)
-                modify' $ \s -> s{stVisibleLibs = Set.union (stVisibleLibs s) inheritedLibs}
+                    inheritedUsed = Map.findWithDefault [] (T.toLower name) (stUnitUsed st)
+                    savedProtBodies = stProtectedBodies st
+                modify' $ \s ->
+                    appendRootUsed inheritedUsed $
+                        s{stVisibleLibs = Set.union (stVisibleLibs s) inheritedLibs}
                 withParentAndCheckedScope mScope $ do
                     inContext CtxPackageBody $ mapM_ analyze decls
                     forM_ mScope $ \sc -> checkPackageBodyCompliance name sc decls
+                modify' $ \s -> s{stProtectedBodies = savedProtBodies}
                 resetVisibleLibs
         where
             isPkg s = case symKind s of
@@ -697,10 +727,16 @@ analyzeDecoratedUnits
     :: [(FilePath, T.Text, Located DesignUnit)]
     -> SymbolTable
     -> Either (FilePath, T.Text, AnalyzeError) (SymbolTable, ResolutionMap)
-analyzeDecoratedUnits [] st = Right (st, stResolutions st)
-analyzeDecoratedUnits ((file, content, u) : rest) st =
-    case execStateT (runReaderT (analyze u) env) st of
-        Left err -> Left (file, content, err)
-        Right st' -> analyzeDecoratedUnits rest st'
-    where
-        env = AnalyzerEnv Nothing CtxArchitecture Nothing False False [] 0 Set.empty
+analyzeDecoratedUnits units initSt = go units initSt
+  where
+    baseUsed = scUsed (rootScope initSt)
+    env = AnalyzerEnv Nothing CtxArchitecture Nothing False False [] 0 Set.empty
+    go [] st = Right (st, stResolutions st)
+    go ((file, content, lu@(L _ u)) : rest) st =
+        case execStateT (runReaderT (analyze lu) env) st of
+            Left err -> Left (file, content, err)
+            Right st' ->
+                let stNext = case u of
+                        CtxItem _ -> st'
+                        _ -> setRootUsed baseUsed st'
+                 in go rest stNext

@@ -459,6 +459,9 @@ classifyIntrinsic mPkgName spec actualTypes mExpectedRet =
         isRealMath = specReturnsReal spec
         validStatic (IntrinMath1 _) = isRealMath
         validStatic (IntrinMath2 _) = isRealMath
+        validStatic IntrinUniform = isMathRealUniformSpec spec
+        validStatic (IntrinTextio TioWriteLine) = isFileFirstParam spec actualTypes
+        validStatic (IntrinTextio TioReadLine) = isFileFirstParam spec actualTypes
         validStatic _ = True
      in case lookupStaticIntrinsic desig of
             Just intrin | validStatic intrin -> Just intrin
@@ -476,13 +479,17 @@ classifyIntrinsic mPkgName spec actualTypes mExpectedRet =
                             isBit =
                                 specIsBitVector spec || any isBitTextioVType (drop 1 actualTypes)
                          in Just (IntrinTextio (TioRead isStdLogic isBit))
-                    "write" ->
-                        let isStdLogic =
-                                specIsStdLogicTextio spec
-                                    || any isStdLogicVType (drop 1 actualTypes)
-                            isBit =
-                                specIsBitVector spec || any isBitTextioVType (drop 1 actualTypes)
-                         in Just (IntrinTextio (TioWrite isStdLogic isBit))
+                    "write"
+                        | not (isFileFirstParam spec actualTypes) ->
+                            let isStdLogic =
+                                    specIsStdLogicTextio spec
+                                        || any isStdLogicVType (drop 1 actualTypes)
+                                isBit =
+                                    specIsBitVector spec || any isBitTextioVType (drop 1 actualTypes)
+                             in Just (IntrinTextio (TioWrite isStdLogic isBit))
+                        | otherwise -> Nothing
+                    "swrite" ->
+                        Just (IntrinTextio (TioWrite False False))
                     "hread" ->
                         let isBit =
                                 specIsBitVector spec || any isBitTextioVType (drop 1 actualTypes)
@@ -651,6 +658,28 @@ classifyIntrinsic mPkgName spec actualTypes mExpectedRet =
                                                 )
                                         _ -> classifyVectorOp desig isSigned isBit
                         | otherwise -> Nothing
+
+-- | Check if a subprogram spec matches @ieee.math_real.uniform@.
+isMathRealUniformSpec :: AST.SubprogSpec -> Bool
+isMathRealUniformSpec (AST.ProcSpec _ _ params) = case expanded of
+    [s1, s2, s3] ->
+        isIntSubtype s1 && isIntSubtype s2 && isRealSubtype s3
+    _ -> False
+  where
+    expandParam (AST.L _ (AST.IObjDecl _ idents (AST.IntfMode _ st) _)) =
+        replicate (length idents) st
+    expandParam _ = []
+    expanded = concatMap expandParam params
+    isIntSubtype = subtypeMatches (\i -> T.toLower i `elem` ["positive", "integer"])
+    isRealSubtype = subtypeMatches (\i -> T.toLower i == "real")
+isMathRealUniformSpec _ = False
+
+-- | Check whether a subprogram's first parameter is a file object.
+isFileFirstParam :: AST.SubprogSpec -> [ST.VType] -> Bool
+isFileFirstParam (AST.ProcSpec _ _ (AST.L _ (AST.IObjDecl mCls _ _ _) : _)) _
+    | mCls == Just AST.ObjFile = True
+isFileFirstParam _ (ST.VFile{} : _) = True
+isFileFirstParam _ _ = False
 
 -- | Compute the total static element count of a multi-dimensional constrained array.
 calcLen :: ST.VType -> Int

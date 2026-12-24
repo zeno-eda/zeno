@@ -1,8 +1,9 @@
 -- |
 -- Module      : Zeno.Execution.AC.TermPlot
 -- Description : Terminal plotting, reporting, and CSV export for AC analysis
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements ASCII Bode plotting, terminal summary reporting,

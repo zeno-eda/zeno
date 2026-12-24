@@ -205,6 +205,7 @@ prettyInstr subprogs pc instr = case instr of
     LoadGCElem h off d -> "LoadGCElem " ++ reg h ++ " " ++ show off ++ " " ++ reg d
     StoreGCElem h off src -> "StoreGCElem " ++ reg h ++ " " ++ show off ++ " " ++ reg src
     FreeGC h -> "FreeGC " ++ reg h
+    SetGCBounds h l bd -> "SetGCBounds " ++ reg h ++ " " ++ reg l ++ " " ++ show bd
     Image t s d -> "Image " ++ show t ++ " " ++ reg s ++ " " ++ reg d
     Value t s d -> "Value " ++ show t ++ " " ++ reg s ++ " " ++ reg d
     Cast t s d -> "Cast " ++ show t ++ " " ++ reg s ++ " " ++ reg d

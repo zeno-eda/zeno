@@ -3,8 +3,9 @@
 -- |
 -- Module      : Zeno.Execution.DC.TermPlot
 -- Description : Terminal plotting, reporting, and CSV export for DC sweep
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements ASCII transfer curve plotting, terminal summary

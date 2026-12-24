@@ -307,13 +307,20 @@ compileStoreSlice resIdx !next baseIdx sIdx eIdx bIdx isArrayDownto isSliceDownt
     emit5 resIdx next baseIdx sIdx eIdx bIdx srcIdx $ \rBase rs re rb rSrc mem -> do
         let fallbackStoreSlice baseId = do
                 vBase <- readMemPool mem baseId
-                vS <- readMemPool mem rs
-                vE <- readMemPool mem re
-                vB <- readMemPool mem rb
-                vSrc <- readMemPool mem rSrc
-                case applySliceUpdateVal vBase vS vE vB isArrayDownto isSliceDownto vSrc of
-                    Just newVal -> writeMemPool mem baseId newVal
-                    Nothing -> error "Invalid types for StoreSlice"
+                vS <- readMemPool mem rs >>= derefMemIO mem
+                vE <- readMemPool mem re >>= derefMemIO mem
+                vB <- readMemPool mem rb >>= derefMemIO mem
+                vSrc <- readMemPool mem rSrc >>= derefMemIO mem
+                case vBase of
+                    VHeapRef href | href > 0 -> do
+                        inner <- readGCHeap (mpHeap mem) href 0
+                        case applySliceUpdateVal inner vS vE vB isArrayDownto isSliceDownto vSrc of
+                            Just newVal -> writeGCHeap (mpHeap mem) href 0 newVal
+                            Nothing -> error "Invalid types for StoreSlice"
+                    _ ->
+                        case applySliceUpdateVal vBase vS vE vB isArrayDownto isSliceDownto vSrc of
+                            Just newVal -> writeMemPool mem baseId newVal
+                            Nothing -> error "Invalid types for StoreSlice"
         actualTag <- unsafeReadArray (mpTags mem) rBase
         let onBadSlice = fallbackStoreSlice rBase
         withIntFromMem mem rs onBadSlice $ \s ->
@@ -961,6 +968,8 @@ compilePureMemInstr
     -> step
 compilePureMemInstr resIdx lookupType !next fallback inst = case inst of
     FreeGC ptrIdx -> emit1 resIdx next ptrIdx memFreeGC
+    SetGCBounds ptrIdx leftIdx isDownto ->
+        emit2 resIdx next ptrIdx leftIdx (memSetGCBounds isDownto)
     Break _ elems mCondIdx -> compileBreakOp resIdx next elems mCondIdx
     Equ lIdx rIdx destIdx -> emit3 resIdx next lIdx rIdx destIdx (memBinaryReal (-) TagReal)
     Above qIdx thIdx destIdx -> emit3 resIdx next qIdx thIdx destIdx (memRelReal (>))

@@ -69,6 +69,7 @@ module Zeno.Execution.StepCompiler.Target
     , memLoadGCField
     , memStoreGCField
     , memFreeGC
+    , memSetGCBounds
     , andLogicInt
     , orLogicInt
     , xorLogicInt
@@ -973,7 +974,17 @@ memLoadGCElem !off !rptr !rdest mem = do
     vPtr <- readMemPool mem rptr
     v <- case vPtr of
         VHeapRef h -> readGCHeap (mpHeap mem) h off
-        _ -> error "Cannot dereference non-heap-ref value"
+        _ ->
+            error $
+                "Cannot dereference non-heap-ref value: "
+                    ++ show vPtr
+                    ++ " (rptr="
+                    ++ show rptr
+                    ++ ", off="
+                    ++ show off
+                    ++ ", rdest="
+                    ++ show rdest
+                    ++ ")"
     writeMemPool mem rdest v
 
 {-# NOINLINE memStoreGCElem #-}
@@ -1018,6 +1029,19 @@ memFreeGC !rptr mem = do
             unsafeWriteArray (mpTags mem) rptr TagHeapRef
         _ -> return ()
 
+{-# NOINLINE memSetGCBounds #-}
+-- | Attach @(leftBound, isDownto)@ array bounds metadata to a GC heap object.
+memSetGCBounds :: Bool -> MemIndex -> MemIndex -> MemoryPool -> IO ()
+memSetGCBounds !isDownto !rptr !rleft mem = do
+    vPtr <- readMemPool mem rptr
+    case vPtr of
+        VHeapRef h -> do
+            vLeft <- readMemPool mem rleft
+            case vLeft of
+                VInt lo -> setGCHeapBounds (mpHeap mem) h lo isDownto
+                _ -> return ()
+        _ -> return ()
+
 {-# INLINE andLogicInt #-}
 andLogicInt :: Int -> Int -> Int
 andLogicInt !x !y = fromIntegral (andLogicWord8 (fromIntegral x) (fromIntegral y))
@@ -1054,6 +1078,7 @@ evalDynStartIO !mem !rs !rb !arrDw = do
     return $! if arrDw then bv - sv else sv - bv
 
 -- | Evaluate a dynamic slice @(actualStart, step)@ from start/end/base slots.
+-- Returns @step = 0@ when the slice range is null.
 {-# INLINE evalSliceStartStepIO #-}
 evalSliceStartStepIO
     :: MemoryPool -> MemIndex -> MemIndex -> MemIndex -> Bool -> Bool -> IO (Int, Int)
@@ -1061,9 +1086,13 @@ evalSliceStartStepIO !mem !rs !re !rb !arrDw !slDw = do
     !sv <- unsafeReadArray (mpInts mem) rs
     !ev <- unsafeReadArray (mpInts mem) re
     !bv <- unsafeReadArray (mpInts mem) rb
-    let !aStart = if arrDw then bv - sv else sv - bv
+    let !isNull = (slDw && sv < ev) || (not slDw && sv > ev)
+        !aStart = if arrDw then bv - sv else sv - bv
         !aEnd = if arrDw then bv - ev else ev - bv
-        !slStep = if arrDw == slDw || aEnd >= aStart then 1 else -1
+        !slStep
+            | isNull = 0
+            | arrDw == slDw || aEnd >= aStart = 1
+            | otherwise = -1
     return (aStart, slStep)
 
 -- | Copy @nW@ words between offsets in 'mpVecWords', specializing 1 and 2 words.

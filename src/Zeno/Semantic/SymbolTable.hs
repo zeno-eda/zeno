@@ -21,6 +21,8 @@ module Zeno.Semantic.SymbolTable
     , pushCondAnalyzeScope
     , popScope
     , useScope
+    , setRootUsed
+    , appendRootUsed
     , insertSymbol
     , lookupSymbol
     , defineLibrary
@@ -85,6 +87,8 @@ data SymbolTable = SymbolTable
       -- ^ Libraries currently visible via library clauses (default: std, work)
     , stUnitLibs :: !(Map Ident (Set Ident))
       -- ^ Libraries made visible in each entity/package declaration (inherited by arch/body)
+    , stUnitUsed :: !(Map Ident [Scope])
+      -- ^ Used scopes made visible in each entity/package declaration (inherited by arch/body)
     , stProtectedBodies :: !(Set Ident)
       -- ^ Protected type names whose bodies have already been analyzed (lowercased)
     , stArchScopes :: !(Map (Ident, Ident) Scope)
@@ -132,6 +136,7 @@ initialSymbolTable =
                 ]
         , stVisibleLibs = Set.fromList ["std", "work"]
         , stUnitLibs = Map.empty
+        , stUnitUsed = Map.empty
         , stProtectedBodies = Set.empty
         , stArchScopes = Map.empty
         , stProtMethodModes = Map.empty
@@ -330,11 +335,18 @@ initialSymbolTable =
                     , ( "\"*\""
                       , [ mkBinOp "*" vInt vInt vInt
                         , mkBinOp "*" vReal vReal vReal
+                        , mkBinOp "*" vPhys vInt vPhys
+                        , mkBinOp "*" vInt vPhys vPhys
+                        , mkBinOp "*" vPhys vReal vPhys
+                        , mkBinOp "*" vReal vPhys vPhys
                         ]
                       )
                     , ( "\"/\""
                       , [ mkBinOp "/" vInt vInt vInt
                         , mkBinOp "/" vReal vReal vReal
+                        , mkBinOp "/" vPhys vInt vPhys
+                        , mkBinOp "/" vPhys vReal vPhys
+                        , mkBinOp "/" vPhys vPhys vInt
                         ]
                       )
                     , ( "\"abs\""
@@ -464,6 +476,30 @@ useScope sc st@SymbolTable{stStack = curr : rest}
     | any (fastPtrEq sc) (scUsed curr) = st
     | otherwise = st{stStack = curr{scUsed = sc : scUsed curr} : rest}
 useScope _ st = st
+
+-- | Replace the used scopes attached to the root (bottom) scope.
+setRootUsed :: [Scope] -> SymbolTable -> SymbolTable
+setRootUsed newUsed st@SymbolTable{stStack = stk}
+    | null stk = st
+    | otherwise = st{stStack = go stk}
+    where
+        go [r] = [r{scUsed = newUsed}]
+        go (x : xs) = x : go xs
+        go [] = []
+
+-- | Append scopes behind the existing used scopes on the root scope, skipping
+-- exact duplicate scope references.
+appendRootUsed :: [Scope] -> SymbolTable -> SymbolTable
+appendRootUsed extra st@SymbolTable{stStack = stk}
+    | null stk || null extra = st
+    | otherwise = st{stStack = go stk}
+    where
+        go [r] =
+            let cur = scUsed r
+                filtered = filter (\sc -> not (any (fastPtrEq sc) cur)) extra
+             in [r{scUsed = cur ++ filtered}]
+        go (x : xs) = x : go xs
+        go [] = []
 
 -- | Insert a symbol into the current scope
 insertSymbol :: SymbolInfo -> SymbolTable -> SymbolTable

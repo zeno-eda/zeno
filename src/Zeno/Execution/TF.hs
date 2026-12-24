@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.TF
 -- Description : Small-Signal DC Transfer Function (.tf) Analysis engine
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Implements small-signal DC transfer function analysis (@--tf@) for

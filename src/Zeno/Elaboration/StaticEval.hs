@@ -708,7 +708,11 @@ extractRSeverity _ = 2
 
 -- | Evaluate a subprogram statically, computing its return value.
 evalStaticSubprog :: MonadElaborate m => Name -> [RAssocElem] -> m Value
-evalStaticSubprog name actuals = do
+evalStaticSubprog name actuals
+    | null actuals
+    , T.toLower (nameToIdent (stripNameAnnotRec name)) == "resolution_limit" =
+        return (VTime 1)
+    | otherwise = do
     resolvedDef <- resolveSubprog name actuals (Just Nothing)
     case rsdForeign resolvedDef of
         Just _ -> throwError $ "Cannot statically evaluate foreign subprogram: " ++ show name
@@ -812,6 +816,7 @@ evalStaticSubprog name actuals = do
         evalStandardSubprog spec rdecls rstmts = do
             s <- get
             let oldStatic = esStaticEnv s
+                oldObjTypes = neObjTypes (nameEnv s)
                 oldReturn = esStaticControl s
                 oldReturnType = esReturnType s
                 oldTypeEnv = esTypeEnv s
@@ -851,7 +856,13 @@ evalStaticSubprog name actuals = do
                         ( overCacheState
                             (\cs -> cs{csStaticControl = oldReturn, csReturnType = oldReturnType})
                             ( overNameEnv
-                                (\ne -> ne{neStaticEnv = oldStatic, neTypeEnv = oldTypeEnv})
+                                ( \ne ->
+                                    ne
+                                        { neStaticEnv = oldStatic
+                                        , neObjTypes = oldObjTypes
+                                        , neTypeEnv = oldTypeEnv
+                                        }
+                                )
                                 s'
                             )
                         )
@@ -956,6 +967,8 @@ evalStaticLit _ (LPhysical v unitName) = do
             "us" -> 1000000000.0
             "ms" -> 1000000000000.0
             "sec" -> 1000000000000000.0
+            "min" -> 60000000000000000.0
+            "hr" -> 3600000000000000000.0
             _ -> 1.0
     return (VTime (round (v * scale)))
 evalStaticLit _ LNull = return (VHeapRef 0)
@@ -1090,18 +1103,10 @@ evalStaticIndexed base exprs = do
                             pos <- computeDiscretePos rng
                             lookupChar pos (T.unpack text)
                         (VArray items, _) -> do
-                            let isVec = is1DVectorType vtype
-                            idxVals <- mapM (mkRExpr >=> evalStaticRInt) exprs
-                            let i = case idxVals of { (x : _) -> x; [] -> 0 }
-                                pos =
-                                    if isVec
-                                        then fromIntegral (length items - 1 - fromIntegral i)
-                                        else fromIntegral i
+                            pos <- computeFallbackPos (is1DVectorType vtype) (length items)
                             lookupItem pos items
                         (VLogicVector bs, _) -> do
-                            idxVals <- mapM (mkRExpr >=> evalStaticRInt) exprs
-                            let i = case idxVals of { (x : _) -> x; [] -> 0 }
-                                pos = fromIntegral (BS.length bs - 1 - fromIntegral i)
+                            pos <- computeFallbackPos True (BS.length bs)
                             lookupLogicByte pos bs
                         (VString text, _) -> do
                             idxVals <- mapM (mkRExpr >=> evalStaticRInt) exprs
@@ -1113,6 +1118,17 @@ evalStaticIndexed base exprs = do
                                 "Cannot statically index non-array value or unknown range: "
                                     ++ show arrVal
     where
+        computeFallbackPos isVec len = do
+            idxVals <- mapM (mkRExpr >=> evalStaticRExpr) exprs
+            case idxVals of
+                (VEnum i : _) -> return i
+                (VInt i : _) ->
+                    return $ if isVec then len - 1 - fromIntegral i else fromIntegral i
+                _ -> do
+                    i <- case exprs of
+                        (e : _) -> mkRExpr e >>= evalStaticRInt
+                        [] -> return 0
+                    return $ if isVec then len - 1 - fromIntegral i else fromIntegral i
         computeDiscretePos rng = do
             idxVals <- mapM (mkRExpr >=> evalStaticRInt) exprs
             (start, end, isDownto) <- case rng of
@@ -1194,12 +1210,16 @@ evalStaticAttr prefix attr mExpr = do
                 throwError $
                     "Attribute '"
                         ++ T.unpack lowerAttr
-                        ++ " on unconstrained array: dynamic range resolution required"
+                        ++ " on unconstrained array ("
+                        ++ show prefix
+                        ++ "): dynamic range resolution required"
             Just (ST.VIndexUnconstrainedSubtype _) ->
                 throwError $
                     "Attribute '"
                         ++ T.unpack lowerAttr
-                        ++ " on unconstrained array: dynamic range resolution required"
+                        ++ " on unconstrained array ("
+                        ++ show prefix
+                        ++ "): dynamic range resolution required"
             Nothing -> throwError $ "Array dimension out of bounds: " ++ show (n + 1)
 
         getRng mIdx = do
@@ -1207,8 +1227,46 @@ evalStaticAttr prefix attr mExpr = do
                 Nothing -> return 0
                 Just e -> (\val -> fromIntegral val - 1) <$> (mkRExpr e >>= evalStaticRInt)
             case vtype of
+                ST.VArray [ST.VIndexUnconstrained] _ _ | n == 0 -> do
+                    mVal <- speculate (evalStaticName prefix)
+                    case mVal of
+                        Right (VString text) ->
+                            return $
+                                ST.VRangeTo
+                                    (untypedRExpr (RLit (LInt 1 Nothing)))
+                                    ( untypedRExpr
+                                        (RLit (LInt (fromIntegral (T.length text)) Nothing))
+                                    )
+                        Right (VArray items) ->
+                            return $
+                                ST.VRangeTo
+                                    (untypedRExpr (RLit (LInt 1 Nothing)))
+                                    ( untypedRExpr
+                                        (RLit (LInt (fromIntegral (length items)) Nothing))
+                                    )
+                        Right (VBitVector bits) ->
+                            return $
+                                ST.VRangeDownto
+                                    ( untypedRExpr
+                                        (RLit (LInt (fromIntegral (BS.length bits - 1)) Nothing))
+                                    )
+                                    (untypedRExpr (RLit (LInt 0 Nothing)))
+                        Right (VLogicVector ls) ->
+                            return $
+                                ST.VRangeDownto
+                                    ( untypedRExpr
+                                        (RLit (LInt (fromIntegral (BS.length ls - 1)) Nothing))
+                                    )
+                                    (untypedRExpr (RLit (LInt 0 Nothing)))
+                        _ -> lookupConstr n [ST.VIndexUnconstrained]
                 ST.VArray constrs _ _ -> lookupConstr n constrs
                 ST.VInteger (Just rng) _ | n == 0 -> return rng
+                ST.VInteger Nothing _
+                    | n == 0 ->
+                        return $
+                            ST.VRangeTo
+                                (untypedRExpr (RLit (LInt (-2147483648) Nothing)))
+                                (untypedRExpr (RLit (LInt 2147483647 Nothing)))
                 ST.VReal (Just rng) _ | n == 0 -> return rng
                 ST.VPhysical (Just rng) _ _ _ | n == 0 -> return rng
                 ST.VEnum lits _
@@ -1439,12 +1497,30 @@ evalStaticName n@(NSimple name) = do
                             let isLocalObj = Map.member lowerName (esEnv s)
                             if isLocalObj
                                 then throwError $ "Identifier " ++ T.unpack name ++ " is not static"
-                                else throwError $ "Identifier not found: " ++ T.unpack name
+                                else case lookupStdTimeUnitFs lowerName of
+                                    Just fs -> return (VTime fs)
+                                    Nothing -> throwError $ "Identifier not found: " ++ T.unpack name
+  where
+    lookupStdTimeUnitFs "fs" = Just 1
+    lookupStdTimeUnitFs "ps" = Just 1000
+    lookupStdTimeUnitFs "ns" = Just 1000000
+    lookupStdTimeUnitFs "us" = Just 1000000000
+    lookupStdTimeUnitFs "ms" = Just 1000000000000
+    lookupStdTimeUnitFs "sec" = Just 1000000000000000
+    lookupStdTimeUnitFs "min" = Just 60000000000000000
+    lookupStdTimeUnitFs "hr" = Just 3600000000000000000
+    lookupStdTimeUnitFs _ = Nothing
 evalStaticName (NSelected prefix field) = do
     let prefix' = stripNameAnnotRec prefix
+        isStdEnvPrefix (NSimple n) = T.toLower n == "env"
+        isStdEnvPrefix (NSelected (NSimple lib) pkg) =
+            T.toLower lib == "std" && T.toLower pkg == "env"
+        isStdEnvPrefix _ = False
     s <- get
     let pkgName = T.toLower (nameToIdent prefix')
-    case Map.lookup pkgName (esPkgInsts s) of
+    if T.toLower field == "resolution_limit" && isStdEnvPrefix prefix'
+        then return (VTime 1)
+        else case Map.lookup pkgName (esPkgInsts s) of
         Just inst -> case Map.lookup (T.toLower field) (piStaticEnv inst) of
             Just val -> return val
             Nothing ->
@@ -1673,8 +1749,8 @@ evalStaticRExpr'Impl mType (RExpr rTy _ desc) = case desc of
     ROpen -> return (VInt 0)
     RDefault -> return (VInt 0)
     RBox -> return (VInt 0)
-    RAlloc _ -> return (VHeapRef 0)
-    RSubtypeAlloc _ -> return (VHeapRef 0)
+    RAlloc _ -> throwError "Cannot statically evaluate allocator 'new'"
+    RSubtypeAlloc _ -> throwError "Cannot statically evaluate allocator 'new'"
 
 -- | Statically evaluate a resolved declaration, adding static variables/constants to the static environment.
 evalStaticRDecl :: MonadElaborate m => Located RDecl -> m ()
@@ -1684,16 +1760,23 @@ evalStaticRDecl (L _ (RDecl d)) = case d of
         val <- case mexpr of
             Just e -> withExpectedType (Just vtype) (evalStaticRExpr' (Just vtype) e)
             Nothing -> elabDefaultValue vtype
-        mapM_
-            (\i -> modify' $ \s -> setEsStaticEnv (Map.insert (T.toLower i) val (esStaticEnv s)) s)
-            idents
+        mapM_ (bindStaticDecl vtype val) idents
     RConstDecl idents subtype (Just expr) -> do
         vtype <- elabSubtypeInd subtype
         val <- withExpectedType (Just vtype) (evalStaticRExpr' (Just vtype) expr)
-        mapM_
-            (\i -> modify' $ \s -> setEsStaticEnv (Map.insert (T.toLower i) val (esStaticEnv s)) s)
-            idents
+        mapM_ (bindStaticDecl vtype val) idents
     _ -> return ()
+  where
+    bindStaticDecl vtype val i =
+        let lowerName = T.toLower i
+         in modify' $
+                overNameEnv
+                    ( \ne ->
+                        ne
+                            { neStaticEnv = Map.insert lowerName val (neStaticEnv ne)
+                            , neObjTypes = Map.insert lowerName vtype (neObjTypes ne)
+                            }
+                    )
 
 -- | Retrieve the static range of a type.
 getStaticVRange :: MonadElaborate m => ST.VType -> Maybe Expr -> m ST.VRange
@@ -2062,6 +2145,11 @@ elabAttrDiscreteRange vtype lowerAttr prefix mIdx = do
                     (untypedRExpr (RLit (LInt (-2147483648) Nothing)))
                     (untypedRExpr (RLit (LInt 2147483647 Nothing)))
         go (ST.VReal (Just rng) _) 0 = return rng
+        go (ST.VReal Nothing _) 0 =
+            return $
+                ST.VRangeTo
+                    (untypedRExpr (RLit (LFloat (-1.7976931348623157e308) Nothing)))
+                    (untypedRExpr (RLit (LFloat 1.7976931348623157e308 Nothing)))
         go (ST.VPhysical (Just rng) _ _ _) 0 = return rng
         go (ST.VEnum lits _) 0 =
             return $
@@ -2100,22 +2188,25 @@ elabAttrDiscreteRange vtype lowerAttr prefix mIdx = do
 -- | Load an array attribute dynamically for an unconstrained array.
 elabUnconstrainedAttr :: MonadElaborate m => Name -> Text -> m MemIndex
 elabUnconstrainedAttr prefix attr = do
-    arrIdx <- elabRExpr (untypedRExpr (RName prefix))
+    (arrIdx, vtype) <- case stripNameAnnotRec prefix of
+        NSelected ptr field
+            | T.toLower field == "all" -> do
+                pIdx <- elabRExpr (untypedRExpr (RName ptr))
+                pType <- resolvePrefixType ptr >>= derefTypeM
+                return (pIdx, pType)
+        _ -> do
+            aIdx <- elabRExpr (untypedRExpr (RName prefix))
+            t <- resolvePrefixType prefix >>= derefTypeM
+            return (aIdx, t)
     destIdx <- allocMem
-    vtype' <- resolvePrefixType prefix
-    vtype <- derefTypeM vtype'
-    (actualArrIdx, actualVType) <- case vtype of
-        ST.VAccess t _ -> do
-            ptrIdx <- allocMem
-            emit (IR.LoadGCElem arrIdx 0 ptrIdx)
-            t' <- derefTypeM t
-            return (ptrIdx, t')
-        _ -> return (arrIdx, vtype)
+    actualVType <- case vtype of
+        ST.VAccess t _ -> derefTypeM t
+        _ -> return vtype
     let isDownto = is1DVectorType actualVType
     attrKind <- case IR.parseArrayAttrKind attr of
         Just k -> return k
         Nothing -> throwError $ "Unsupported array attribute: " ++ T.unpack attr
-    emit (IR.LoadArrayAttr actualArrIdx attrKind isDownto destIdx)
+    emit (IR.LoadArrayAttr arrIdx attrKind isDownto destIdx)
     return destIdx
 
 -- | Helper to check if choices consist purely of an 'others' choice over RElementAssociation.

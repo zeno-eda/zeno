@@ -4,7 +4,9 @@
 -- |
 -- Module      : FFTTest
 -- Description : Unit test suite for Transient FFT & Spectral Distortion Engine
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- Rigorously validates Cooley-Tukey radix-2 FFT, non-uniform resampling,

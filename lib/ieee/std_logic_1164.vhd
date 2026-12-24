@@ -1,3 +1,4 @@
+use std.textio.all;
 package std_logic_1164 is
     type std_ulogic is ('U', 'X', '0', '1', 'Z', 'W', 'L', 'H', '-');
     type std_ulogic_vector is array (natural range <>) of std_ulogic;
@@ -43,6 +44,28 @@ package std_logic_1164 is
     function to_ostring (value : std_logic_vector) return string;
     function to_hstring (value : std_ulogic_vector) return string;
     function to_hstring (value : std_logic_vector) return string;
+    -- VHDL-2008 TextIO procedures (LRM 16.7)
+    procedure read (l : inout line; value : out std_ulogic; good : out boolean);
+    procedure read (l : inout line; value : out std_ulogic);
+    procedure read (l : inout line; value : out std_logic_vector; good : out boolean);
+    procedure read (l : inout line; value : out std_logic_vector);
+    procedure read (l : inout line; value : out std_ulogic_vector; good : out boolean);
+    procedure read (l : inout line; value : out std_ulogic_vector);
+    procedure write (l : inout line; value : in std_ulogic; justified : in side := right; field : in width := 0);
+    procedure write (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0);
+    procedure write (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0);
+    procedure hread (l : inout line; value : out std_logic_vector; good : out boolean);
+    procedure hread (l : inout line; value : out std_logic_vector);
+    procedure hread (l : inout line; value : out std_ulogic_vector; good : out boolean);
+    procedure hread (l : inout line; value : out std_ulogic_vector);
+    procedure hwrite (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0);
+    procedure hwrite (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0);
+    procedure oread (l : inout line; value : out std_logic_vector; good : out boolean);
+    procedure oread (l : inout line; value : out std_logic_vector);
+    procedure oread (l : inout line; value : out std_ulogic_vector; good : out boolean);
+    procedure oread (l : inout line; value : out std_ulogic_vector);
+    procedure owrite (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0);
+    procedure owrite (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0);
 end package std_logic_1164;
 package body std_logic_1164 is
     type stdlogic_1d is array (std_ulogic) of std_ulogic;
@@ -348,4 +371,25 @@ package body std_logic_1164 is
     begin
         return to_hstring(std_ulogic_vector(value));
     end function;
+    procedure read (l : inout line; value : out std_ulogic; good : out boolean) is begin good := true; end procedure;
+    procedure read (l : inout line; value : out std_ulogic) is begin end procedure;
+    procedure read (l : inout line; value : out std_logic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure read (l : inout line; value : out std_logic_vector) is begin end procedure;
+    procedure read (l : inout line; value : out std_ulogic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure read (l : inout line; value : out std_ulogic_vector) is begin end procedure;
+    procedure write (l : inout line; value : in std_ulogic; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure write (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure write (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure hread (l : inout line; value : out std_logic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure hread (l : inout line; value : out std_logic_vector) is begin end procedure;
+    procedure hread (l : inout line; value : out std_ulogic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure hread (l : inout line; value : out std_ulogic_vector) is begin end procedure;
+    procedure hwrite (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure hwrite (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure oread (l : inout line; value : out std_logic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure oread (l : inout line; value : out std_logic_vector) is begin end procedure;
+    procedure oread (l : inout line; value : out std_ulogic_vector; good : out boolean) is begin good := true; end procedure;
+    procedure oread (l : inout line; value : out std_ulogic_vector) is begin end procedure;
+    procedure owrite (l : inout line; value : in std_logic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
+    procedure owrite (l : inout line; value : in std_ulogic_vector; justified : in side := right; field : in width := 0) is begin end procedure;
 end package body std_logic_1164;

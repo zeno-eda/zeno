@@ -5,8 +5,9 @@
 -- |
 -- Module      : Zeno.Execution.AC.Types
 -- Description : Domain types for Small-Signal AC Frequency-Domain Analysis
--- License     : BSD3
--- Maintainer  : Zeno Contributors
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module defines domain-specific newtypes, configuration records,

@@ -194,6 +194,7 @@ isIntrinsicallyLive preserveExplicitProcs proc
         hasObservableSideEffect Call{} = True
         hasObservableSideEffect AllocGC{} = True
         hasObservableSideEffect FreeGC{} = True
+        hasObservableSideEffect SetGCBounds{} = True
         hasObservableSideEffect StoreGCElem{} = True
         hasObservableSideEffect StoreGCField{} = True
         hasObservableSideEffect CopyMem{} = True

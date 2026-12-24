@@ -6,9 +6,9 @@
 -- |
 -- Module      : Zeno.Execution.Meas
 -- Description : Core numerical measurement algorithms for transient waveforms.
--- Copyright   : (c) 2026 Zeno Contributors
--- License     : BSD3
--- Maintainer  : support@zeno.org
+-- Copyright   : (c) Tom Dixon, 2026
+-- License     : Apache-2.0
+-- Maintainer  : tomgdixon@gmail.com
 -- Stability   : experimental
 --
 -- This module implements sub-time-step level crossing interpolation, exact

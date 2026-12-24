@@ -16,9 +16,11 @@ module Zeno.Backend.C.Emit
     , compileCFile
     , compileCShards
     , findCCompiler
+    , CBackendResult (..)
     , runCBackend
     , runCBackendWithTraj
     , runCBackendWithTrajHook
+    , runCBackendWithResult
     )
 where
 
@@ -47,8 +49,8 @@ import System.Directory
     )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.Info (os)
 import System.IO.Error (isAlreadyExistsError)
+import System.Info (os)
 import System.Process (rawSystem, readProcessWithExitCode)
 import Text.Read (readMaybe)
 -- Standard libraries
@@ -430,7 +432,11 @@ prepareVhpiLinkInputs ccPath optLevel tmpDir = go [] . zip [0 :: Int ..]
                             Left err -> pure (Left err)
                     ext ->
                         let dir = splitDir path
-                            rpath = ["-Wl,-rpath," ++ dir | ext `elem` [".so", ".dylib"], not (null dir)]
+                            rpath =
+                                [ "-Wl,-rpath," ++ dir
+                                | ext `elem` [".so", ".dylib"]
+                                , not (null dir)
+                                ]
                          in go ((rpath ++ [path]) : acc) rest
 
 -- | Heuristic choosing parallel multi-TU sharded C compilation on larger designs.
@@ -483,6 +489,14 @@ runCBackendWithTraj
     -> IO (Either String (IM.IntMap [(Double, Double)]))
 runCBackendWithTraj = runCBackendWithTrajHook (pure ())
 
+-- | Structured result returned by 'runCBackendWithResult', preserving the
+-- exact exit status of a compiled simulation binary.
+data CBackendResult
+    = CBackendOk !(IM.IntMap [(Double, Double)])
+    | CBackendSimExit !Int
+    | CBackendError !String
+    deriving (Show)
+
 -- | Variant of 'runCBackendWithTraj' that invokes @onCompiled@ immediately
 -- after C emission or native compilation completes (before launching simulation).
 runCBackendWithTrajHook
@@ -492,29 +506,44 @@ runCBackendWithTrajHook
     -> Int
     -> LoweredDesign
     -> IO (Either String (IM.IntMap [(Double, Double)]))
-runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
+runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = do
+    res <- runCBackendWithResult onCompiled cfg mOutPath stopTimeFs ld
+    pure $ case res of
+        CBackendOk traj -> Right traj
+        CBackendSimExit code -> Left $ "Compiled C simulation exited with code " ++ show code
+        CBackendError err -> Left err
+
+-- | Execute the C backend while preserving the exact simulation exit code.
+runCBackendWithResult
+    :: IO ()
+    -> CConfig
+    -> Maybe FilePath
+    -> Int
+    -> LoweredDesign
+    -> IO CBackendResult
+runCBackendWithResult onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
     Just outPath
         | ".c" `isSuffixOf` map toLower outPath -> case emitCDesign cfg ld of
-            Left err -> pure (Left err)
+            Left err -> pure (CBackendError err)
             Right cSrc -> do
                 TLIO.writeFile outPath cSrc
                 onCompiled
-                pure (Right IM.empty)
+                pure (CBackendOk IM.empty)
         | otherwise -> do
             mCc <- findCCompiler (ccCompiler cfg)
             case mCc of
-                Left err -> pure (Left err)
+                Left err -> pure (CBackendError err)
                 Right ccPath -> do
                     res <- buildBinary cfg ccPath outPath ld
                     case res of
-                        Left err -> pure (Left err)
+                        Left err -> pure (CBackendError err)
                         Right () -> do
                             onCompiled
-                            pure (Right IM.empty)
+                            pure (CBackendOk IM.empty)
     Nothing -> do
         mCc <- findCCompiler (ccCompiler cfg)
         case mCc of
-            Left err -> pure (Left err)
+            Left err -> pure (CBackendError err)
             Right ccPath -> withTempWorkDir $ \tmpDir -> do
                 let exePath = tmpDir ++ (if isWindows then "/design_sim.exe" else "/design_sim")
                     trajPath = tmpDir ++ "/traj.dat"
@@ -525,7 +554,7 @@ runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
                             ++ ccExtraRunArgs cfg
                 compRes <- buildBinary cfg ccPath exePath ld
                 case compRes of
-                    Left err -> pure (Left err)
+                    Left err -> pure (CBackendError err)
                     Right () -> do
                         onCompiled
                         ec <- rawSystem exePath runArgs
@@ -534,11 +563,11 @@ runCBackendWithTrajHook onCompiled cfg mOutPath stopTimeFs ld = case mOutPath of
                                 | needTraj -> do
                                     exists <- doesFileExist trajPath
                                     if exists
-                                        then Right <$> parseTrajFile (ccTrajRegs cfg) trajPath
-                                        else pure (Right IM.empty)
-                                | otherwise -> pure (Right IM.empty)
+                                        then CBackendOk <$> parseTrajFile (ccTrajRegs cfg) trajPath
+                                        else pure (CBackendOk IM.empty)
+                                | otherwise -> pure (CBackendOk IM.empty)
                             ExitFailure code ->
-                                pure (Left $ "Compiled C simulation exited with code " ++ show code)
+                                pure (CBackendSimExit code)
 
 -- | Parse ASCII @idx time val@ trajectory samples emitted by @--traj-out@.
 parseTrajFile :: [Int] -> FilePath -> IO (IM.IntMap [(Double, Double)])

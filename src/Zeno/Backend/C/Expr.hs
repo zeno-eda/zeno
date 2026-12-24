@@ -283,6 +283,16 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                 <> "; zeno_gc_free_heap(sim, &_z_gp); "
                 <> emitInlineWriteVar plan mode ptrIdx "_z_gp"
                 <> " }"
+    SetGCBounds ptrIdx leftIdx isDownto ->
+        line $
+            "{ ZenoSlot _z_bp = "
+                <> emitReadSlotMode plan mode ptrIdx
+                <> "; ZenoSlot _z_bl = "
+                <> emitReadSlotMode plan mode leftIdx
+                <> "; bool _z_ok = false; int64_t _z_lv = zeno_slot_to_int(&_z_bl, &_z_ok); "
+                <> "if (_z_ok) zeno_gc_set_bounds(sim, &_z_bp, _z_lv, "
+                <> cBool isDownto
+                <> "); }"
     Image fmt src dest -> emitFormatAttr plan pool mode "zeno_image_attr" fmt src dest
     Value fmt src dest -> emitFormatAttr plan pool mode "zeno_value_attr" fmt src dest
     Assert condIdx eMsg sev ->
@@ -610,7 +620,7 @@ emitScalarOrCtrlInstr plan pool subReg mode = \case
                      in line $
                             "{ ZenoSlot _z_aa = "
                                 <> emitReadSlotMode plan mode arrIdx
-                                <> "; int64_t _z_av = zeno_load_array_attr(&_z_aa, "
+                                <> "; int64_t _z_av = zeno_load_array_attr(sim, &_z_aa, "
                                 <> showT akInt
                                 <> ", "
                                 <> cBool isDownto
@@ -1587,11 +1597,21 @@ emitTextioIntrinsicCall plan mode tio actuals retDest =
 emitEnvIntrinsicCall :: CStoragePlan -> CEmitMode -> EnvOp -> [MemIndex] -> MemIndex -> TB.Builder
 emitEnvIntrinsicCall plan mode eop actuals retDest
     | EnvToString <- eop = case actuals of
+        [a, d] ->
+            line $
+                "{ ZenoSlot _z_es = "
+                    <> emitReadSlotMode plan mode a
+                    <> "; ZenoSlot _z_ed = "
+                    <> emitReadSlotMode plan mode d
+                    <> "; int64_t _z_dig = (_z_ed.tag == ZENO_TAG_INT || _z_ed.tag == ZENO_TAG_ENUM) ? _z_ed.v.i : -1; "
+                    <> "ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es, _z_dig); "
+                    <> emitInlineWriteVar plan mode retDest "_z_er"
+                    <> " }"
         (a : _) ->
             line $
                 "{ ZenoSlot _z_es = "
                     <> emitReadSlotMode plan mode a
-                    <> "; ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es); "
+                    <> "; ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es, -1); "
                     <> emitInlineWriteVar plan mode retDest "_z_er"
                     <> " }"
         [] -> emitUnimplemented "IntrinEnv EnvToString arity"
@@ -1614,7 +1634,15 @@ emitEnvIntrinsicCall plan mode eop actuals retDest
             )
             wbIdxs
             (if hasRet then Just retDest else Nothing)
+            <> emitStopReturn
     where
+        emitStopReturn = case eop of
+            EnvStop -> returnNow
+            EnvFinish -> returnNow
+            _ -> mempty
+        returnNow = case mode of
+            ModeCoroSub{} -> line "return false;"
+            _ -> line "return;"
         n = length actuals
         (opCode, flag, wbIdxs, hasRet) = case eop of
             EnvStop -> (0 :: Int, False, [], False)

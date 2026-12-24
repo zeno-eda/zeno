@@ -17,6 +17,7 @@ module Zeno.Elaboration.TypeInference
     ( -- * Type Resolution & Inference Entry Points
       resolveExprTypeImpl
     , inferExprTypeImpl
+    , shouldCallNullaryOverEnum
     , convertExprType
     , extractSignalsRImpl
 
@@ -77,11 +78,51 @@ import qualified Zeno.Semantic.RAST as RAST
 import Zeno.Semantic.TypeCompatibility (Subtypes, isCompatible)
 import qualified Zeno.Semantic.Types as ST
 
+-- | Return the return types of all parameterless functions named @name@.
+nullaryFuncRetTypes :: ElabState -> Ident -> [ST.VType]
+nullaryFuncRetTypes s name =
+    [ rt
+    | def <- Map.findWithDefault [] actualName (esSubprogDefs s)
+    , null (rsdFormals def)
+    , Just rt <- [rsdRetType def]
+    ]
+  where
+    lower = T.toLower name
+    actualName = Map.findWithDefault lower lower (esSubprogEnv s)
+
+-- | Return 'True' when a simple name has a static enum literal binding in
+-- 'esStaticEnv' that does not match 'esExpectedType', while a parameterless
+-- function with the same name in 'esSubprogDefs' does match 'esExpectedType'.
+-- Handles VHDL overloading of enum literals and parameterless functions
+-- (e.g. @RandomDistType.UNIFORM@ vs @RandomPType.Uniform return real@).
+shouldCallNullaryOverEnum :: ElabState -> Ident -> Bool
+shouldCallNullaryOverEnum s name =
+    case (esExpectedType s, Map.lookup lower (esStaticEnv s)) of
+        (Just expTy, Just (VEnum _))
+            | not (Map.member lower (esEnv s)) ->
+                let enumMatches =
+                        maybe
+                            False
+                            (isCompatible (esSubtypes s) expTy)
+                            (Map.lookup lower (esObjTypes s))
+                    retTypes = nullaryFuncRetTypes s lower
+                 in not enumMatches && any (isCompatible (esSubtypes s) expTy) retTypes
+        _ -> False
+  where
+    lower = T.toLower name
+
 -- | Resolves the VType of a resolved expression during elaboration.
 resolveExprTypeImpl :: MonadElaborate m => RAST.RExpr -> m ST.VType
-resolveExprTypeImpl re
-    | ty /= ST.VUndefined = return ty
-    | otherwise = resolveDesc (RAST.rExprDesc re)
+resolveExprTypeImpl re = do
+    s <- get
+    case RAST.rExprDesc re of
+        RAST.RName n
+            | NSimple name <- stripNameAnnotRec n
+            , shouldCallNullaryOverEnum s name ->
+                resolveDesc (RAST.RFuncCall (NSimple name) [] [])
+        _
+            | ty /= ST.VUndefined -> return ty
+            | otherwise -> resolveDesc (RAST.rExprDesc re)
     where
         ty = RAST.rExprType re
 
@@ -118,9 +159,12 @@ resolveExprTypeImpl re
                         else do
                             let name = T.toLower $ nameToIdent base
                                 actualName = Map.findWithDefault name name (esSubprogEnv s)
+                                isNonEnumStatic = case Map.lookup name (esStaticEnv s) of
+                                    Just (VEnum _) -> False
+                                    Just _ -> True
+                                    Nothing -> False
                                 isLocalObj =
-                                    Map.member (T.toLower name) (esEnv s)
-                                        || Map.member (T.toLower name) (esStaticEnv s)
+                                    Map.member name (esEnv s) || isNonEnumStatic
                                 checkIsSubprog =
                                     ( Map.member (T.toLower name) (esSubprogDefs s)
                                         || Map.member (T.toLower actualName) (esSubprogDefs s)
@@ -174,8 +218,10 @@ resolveExprTypeImpl re
                         isLocalObj =
                             Map.member (T.toLower name) (esEnv s)
                                 || Map.member (T.toLower name) (esStaticEnv s)
-                    if (Map.member (T.toLower actualName) (esSubprogDefs s) || actualName == "now")
-                        && not isLocalObj
+                    if ( (Map.member (T.toLower actualName) (esSubprogDefs s) || actualName == "now")
+                            && not isLocalObj
+                       )
+                        || shouldCallNullaryOverEnum s name
                         then resolveDesc (RAST.RFuncCall (NSimple name) [] [])
                         else resolvePrefixType n
                 NSelected prefix field -> do
@@ -260,10 +306,34 @@ resolveExprTypeImpl re
                         AST.Or -> return lt
                         AST.Xor -> return lt
                         AST.Concat -> case (lt, rt) of
-                            (ST.VArray{}, _) -> return lt
-                            (ST.VString{}, _) -> return lt
-                            (_, ST.VArray{}) -> return rt
-                            (_, ST.VString{}) -> return rt
+                            (ST.VString _ Nothing, ST.VString _ (Just nm)) ->
+                                return (ST.VString Nothing (Just nm))
+                            (ST.VString _ Nothing, ST.VArray dims el nm) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (ST.VArray dims el nm, _) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (ST.VString _ nm, _) -> return (ST.VString Nothing nm)
+                            (_, ST.VArray dims el nm) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (_, ST.VString _ nm) -> return (ST.VString Nothing nm)
+                            (ST.VEnum _ (Just n1), ST.VEnum _ (Just n2))
+                                | T.toLower n1 == "character" && T.toLower n2 == "character" ->
+                                    return (ST.VString Nothing (Just "string"))
                             _ -> do
                                 expTy <- gets esExpectedType
                                 return $ fromMaybe ulogicVecType expTy
@@ -329,8 +399,9 @@ resolveExprTypeImpl re
                                 typeName <- getProtectedTypeName s actualType
                                 subprogMap <-
                                     Map.lookup (T.toLower typeName) (esProtectedSubprogs s)
-                                (def : _) <- Map.lookup (T.toLower field) subprogMap
-                                rsdRetType def
+                                case Map.lookup (T.toLower field) subprogMap of
+                                    Just [def] -> rsdRetType def
+                                    _ -> Nothing
                         Left _ -> return Nothing
                 lookupProtectedRetType _ _ = return Nothing
 
@@ -383,7 +454,19 @@ resolveExprTypeImpl re
         resolveDesc (RAST.RCond (RAST.RCondExprPart v _ : _)) = resolveExprType v
         resolveDesc (RAST.RAggregate _) = do
             s <- get
-            return $ fromMaybe ST.VUndefined (esExpectedType s)
+            case esExpectedType s of
+                Just t -> do
+                    actual <- derefTypeM t
+                    case actual of
+                        ST.VArray{} -> return t
+                        ST.VRecord{} -> return t
+                        ST.VString{} -> return t
+                        ST.VUndefined -> return t
+                        _ ->
+                            throwError $
+                                "Aggregate expression cannot have non-composite type: "
+                                    ++ show actual
+                Nothing -> return ST.VUndefined
         resolveDesc _ = return (ST.VInteger Nothing Nothing)
 
 -- | Filter viable return types from candidate subprogram definitions against actual argument types.
@@ -421,19 +504,23 @@ inferExprTypeImpl rawExpr = case RAST.rExprDesc rawExpr of
         case cleanName of
             NSimple i -> do
                 let lower = T.toLower i
-                    actualName = Map.findWithDefault lower lower (esSubprogEnv s)
-                    isLocalObj = Map.member lower (esEnv s) || Map.member lower (esStaticEnv s)
-                if isLocalObj
+                    isVarOrConst = Map.member lower (esEnv s)
+                    staticEntry = Map.lookup lower (esStaticEnv s)
+                    isEnumLit = case staticEntry of
+                        Just (VEnum _) -> True
+                        _ -> False
+                    hasNonEnumStatic = case staticEntry of
+                        Just (VEnum _) -> False
+                        Just _ -> True
+                        Nothing -> False
+                    retTypes = nullaryFuncRetTypes s lower
+                if isVarOrConst || hasNonEnumStatic
                     then fallback
-                    else do
-                        let defs = Map.findWithDefault [] actualName (esSubprogDefs s)
-                            retTypes =
-                                [ rt
-                                | def <- defs
-                                , null (rsdFormals def)
-                                , Just rt <- [rsdRetType def]
-                                ]
-                        if null retTypes
+                    else if isEnumLit && not (null retTypes)
+                        then do
+                            fbTypes <- fallback
+                            return (Set.toList (Set.fromList (fbTypes ++ retTypes)))
+                        else if null retTypes || isEnumLit
                             then fallback
                             else return (Set.toList (Set.fromList retTypes))
             NIndexed base exprs -> do

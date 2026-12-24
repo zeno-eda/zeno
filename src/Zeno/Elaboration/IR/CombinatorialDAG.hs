@@ -86,6 +86,7 @@ isUnsafeCombInstrWith isPureCall inst = case inst of
     LoadGCField{} -> True
     StoreGCField{} -> True
     FreeGC{} -> True
+    SetGCBounds{} -> True
     Equ{} -> True
     Above{} -> True
     Dot{} -> True
