@@ -1566,10 +1566,40 @@ lowerBreakStmt on use when = do
 
 -- | Lower a procedure call statement.
 lowerCallStmt :: MonadElaborate m => Name -> [RAST.RAssocElem] -> [RAST.RAssocElem] -> m ()
-lowerCallStmt subprogName gActuals pActuals
-    | T.toLower (nameToIdent (stripNameAnnot subprogName)) == "deallocate" =
-        pure ()
-    | otherwise = withPackageContext subprogName $ do
+lowerCallStmt subprogName gActuals pActuals = do
+    (baseCallName, extraActuals) <- case stripNameAnnot subprogName of
+        AST.NIndexed base es -> do
+            as <- mapM (fmap (RAST.RAssocElem Nothing) . mkRExpr) es
+            pure (base, as)
+        other -> pure (other, [])
+    let allActuals = extraActuals ++ pActuals
+    case allActuals of
+        [RAST.RAssocElem _ targetExpr]
+            | isUnqualifiedDeallocate baseCallName gActuals allActuals -> do
+                mTargetType <- speculate (resolveElabExprType targetExpr)
+                case mTargetType of
+                    Right ST.VAccess{} ->
+                        lowerVarAssign targetExpr (RAST.untypedRExpr (RAST.RLit AST.LNull))
+                    _ -> lowerUserCallStmt subprogName gActuals pActuals
+        _ -> lowerUserCallStmt subprogName gActuals pActuals
+
+-- | Recognize an unqualified or @std.standard.deallocate@ call with one actual.
+isUnqualifiedDeallocate :: Name -> [RAST.RAssocElem] -> [RAST.RAssocElem] -> Bool
+isUnqualifiedDeallocate nm gActuals pActuals =
+    null gActuals
+        && length pActuals == 1
+        && case stripNameAnnotRec nm of
+            AST.NSimple ident -> T.toLower ident == "deallocate"
+            AST.NSelected (AST.NSelected (AST.NSimple lib) pkg) ident ->
+                T.toLower lib == "std"
+                    && T.toLower pkg == "standard"
+                    && T.toLower ident == "deallocate"
+            _ -> False
+
+-- | Lower a user-defined or built-in non-@deallocate@ procedure call statement.
+lowerUserCallStmt :: MonadElaborate m => Name -> [RAST.RAssocElem] -> [RAST.RAssocElem] -> m ()
+lowerUserCallStmt subprogName gActuals pActuals =
+    withPackageContext subprogName $ do
         extraActuals <- case stripNameAnnot subprogName of
             AST.NIndexed _ es -> mapM (fmap (RAST.RAssocElem Nothing) . mkRExpr) es
             _ -> pure []

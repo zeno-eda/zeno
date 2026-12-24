@@ -1850,11 +1850,16 @@ lowerBinaryR binding op left right = do
                             ( concatOperandExpectedType mOuterDeref mRightDeref left
                             , concatOperandExpectedType mOuterDeref mLeftDeref right
                             )
-                    else return (relLeftExp, Nothing)
+                    else
+                        let lExp' = case (relLeftExp, isRelOp, isLitExpr left, isLitExpr right, mRightType) of
+                                (Just t, _, _, _, _) -> Just t
+                                (Nothing, True, True, False, Right rt) -> Just rt
+                                _ -> Nothing
+                         in return (lExp', Nothing)
             (idxL, idxR) <- withExpectedType Nothing $ do
                 lIdx <- withExpectedType lExp (elabRExpr left)
                 rIdx <-
-                    if op == AST.EqOp || op == AST.Neq
+                    if op == AST.EqOp || op == AST.Neq || (isRelOp && isLitExpr right)
                         then do
                             leftType <- case mLeftType of
                                 Right lt -> return lt
