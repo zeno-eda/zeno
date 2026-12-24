@@ -3235,7 +3235,9 @@ buildInitArrayVal size elemVal =
             VString str -> VString (T.replicate s str)
             VLogic l -> VLogicVector (BS.replicate s (logic9ToWord8 l))
             VBit b -> VBitVector (BS.replicate s b)
-            VEnum iVal -> VLogicVector (BS.replicate s (fromIntegral iVal))
+            VEnum iVal
+                | iVal >= 0 && iVal <= 8 -> VLogicVector (BS.replicate s (fromIntegral iVal))
+                | otherwise -> VArray (replicate s elemVal)
             _ -> VArray (replicate s elemVal)
 
 -- ============================================================================

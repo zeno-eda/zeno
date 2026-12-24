@@ -2653,12 +2653,19 @@ lowerCall binding subprogName gActuals pActuals =
                                             (Nothing, Just intrin) -> do
                                                 actualIdxs <- elabActuals
                                                 retIdx <- allocMem
-                                                emit
-                                                    ( Zeno.Elaboration.IR.Call
-                                                        (NativeIntrinsic intrin)
-                                                        actualIdxs
-                                                        retIdx
-                                                    )
+                                                case (intrin, actualIdxs, actualTypes) of
+                                                    (IR.IntrinEnv IR.EnvToString, [aIdx], [aTy])
+                                                        | ST.VEnum _ mNm <- aTy
+                                                        , fmap T.toLower mNm /= Just "boolean" ->
+                                                            emit
+                                                                (Image (scalarFormatFromType aTy) aIdx retIdx)
+                                                    _ ->
+                                                        emit
+                                                            ( Zeno.Elaboration.IR.Call
+                                                                (NativeIntrinsic intrin)
+                                                                actualIdxs
+                                                                retIdx
+                                                            )
                                                 return retIdx
                                             (Nothing, Nothing) -> do
                                                 callerEnv <- ask
