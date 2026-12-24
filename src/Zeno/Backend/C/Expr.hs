@@ -1597,11 +1597,21 @@ emitTextioIntrinsicCall plan mode tio actuals retDest =
 emitEnvIntrinsicCall :: CStoragePlan -> CEmitMode -> EnvOp -> [MemIndex] -> MemIndex -> TB.Builder
 emitEnvIntrinsicCall plan mode eop actuals retDest
     | EnvToString <- eop = case actuals of
+        [a, d] ->
+            line $
+                "{ ZenoSlot _z_es = "
+                    <> emitReadSlotMode plan mode a
+                    <> "; ZenoSlot _z_ed = "
+                    <> emitReadSlotMode plan mode d
+                    <> "; int64_t _z_dig = (_z_ed.tag == ZENO_TAG_INT || _z_ed.tag == ZENO_TAG_ENUM) ? _z_ed.v.i : -1; "
+                    <> "ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es, _z_dig); "
+                    <> emitInlineWriteVar plan mode retDest "_z_er"
+                    <> " }"
         (a : _) ->
             line $
                 "{ ZenoSlot _z_es = "
                     <> emitReadSlotMode plan mode a
-                    <> "; ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es); "
+                    <> "; ZenoSlot _z_er = zeno_env_to_string(sim, &_z_es, -1); "
                     <> emitInlineWriteVar plan mode retDest "_z_er"
                     <> " }"
         [] -> emitUnimplemented "IntrinEnv EnvToString arity"

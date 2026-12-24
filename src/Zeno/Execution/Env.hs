@@ -303,7 +303,19 @@ execEnvCall envOp actuals retDest = do
                 VArray elements -> do
                     strs <- mapM callPathElementToString elements
                     return $ toCharArray (intercalate "\n" strs)
-                VReal r -> return $ toCharArray (show r)
+                VReal r -> case actuals of
+                    _ : a1 : _ -> do
+                        dVal <- readReg a1 >>= derefVal
+                        let digits = case dVal of
+                                VInt i -> max 0 (fromIntegral i :: Int)
+                                VEnum i -> max 0 i
+                                _ -> -1
+                            str =
+                                if digits >= 0
+                                    then printf ("%." ++ show digits ++ "f") r
+                                    else show r
+                        return $ toCharArray str
+                    _ -> return $ toCharArray (show r)
                 VInt i -> return $ toCharArray (show i)
                 VBool b -> return $ toCharArray (if b then "true" else "false")
                 VEnum idx -> return $ toCharArray (if idx == 0 then "false" else "true")

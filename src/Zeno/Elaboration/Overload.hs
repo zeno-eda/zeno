@@ -202,7 +202,8 @@ tryImplicitSubprogram actualName actuals = do
                     )
                     Nothing
 
-        -- Synthesize a 'to_string' function for any single-argument numeric type.
+        -- Synthesize a 'to_string' function for single-argument types,
+        -- or the VHDL-2008 'to_string(real, natural)' overload.
         tryToString
             | lowerName == "to_string"
             , [RAST.RAssocElem _ actExpr] <- actuals = do
@@ -216,6 +217,22 @@ tryImplicitSubprogram actualName actuals = do
                                     (AST.DId "to_string")
                                     Nothing
                                     [mkInParam "value" tName]
+                                    Nothing
+                                    (AST.SubtypeInd Nothing (AST.NSimple "string") Nothing)
+                        Just <$> toDef spec
+                    _ -> return Nothing
+            | lowerName == "to_string"
+            , [RAST.RAssocElem _ actExpr, RAST.RAssocElem _ fmtExpr] <- actuals = do
+                res_at <- speculate $ withExpectedType Nothing (resolveExprType actExpr)
+                res_ft <- speculate $ withExpectedType Nothing (resolveExprType fmtExpr)
+                case (res_at, res_ft) of
+                    (Right (ST.VReal _ _), Right (ST.VInteger _ _)) -> do
+                        let spec =
+                                AST.FuncSpec
+                                    AST.Pure
+                                    (AST.DId "to_string")
+                                    Nothing
+                                    [mkInParam "value" "real", mkInParam "digits" "natural"]
                                     Nothing
                                     (AST.SubtypeInd Nothing (AST.NSimple "string") Nothing)
                         Just <$> toDef spec

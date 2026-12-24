@@ -306,12 +306,31 @@ resolveExprTypeImpl re = do
                         AST.Or -> return lt
                         AST.Xor -> return lt
                         AST.Concat -> case (lt, rt) of
-                            (ST.VString _ Nothing, ST.VString _ (Just _)) -> return rt
-                            (ST.VString _ Nothing, ST.VArray _ _ (Just _)) -> return rt
-                            (ST.VArray{}, _) -> return lt
-                            (ST.VString{}, _) -> return lt
-                            (_, ST.VArray{}) -> return rt
-                            (_, ST.VString{}) -> return rt
+                            (ST.VString _ Nothing, ST.VString _ (Just nm)) ->
+                                return (ST.VString Nothing (Just nm))
+                            (ST.VString _ Nothing, ST.VArray dims el nm) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (ST.VArray dims el nm, _) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (ST.VString _ nm, _) -> return (ST.VString Nothing nm)
+                            (_, ST.VArray dims el nm) ->
+                                return
+                                    ( ST.VArray
+                                        (map (const ST.VIndexUnconstrained) dims)
+                                        el
+                                        nm
+                                    )
+                            (_, ST.VString _ nm) -> return (ST.VString Nothing nm)
                             (ST.VEnum _ (Just n1), ST.VEnum _ (Just n2))
                                 | T.toLower n1 == "character" && T.toLower n2 == "character" ->
                                     return (ST.VString Nothing (Just "string"))

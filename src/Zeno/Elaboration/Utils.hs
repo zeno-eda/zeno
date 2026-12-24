@@ -213,6 +213,7 @@ import Zeno.Elaboration.Types
     , esStaticEnv
     , esSubprogDefs
     , esSubprogEnv
+    , esNextSubprogId
     , esSubprogIR
     , esSubprogResolveCache
     , esSubtypes
@@ -516,7 +517,28 @@ elabProtectedTypeCall s subprogName spec gActuals pActuals rdecls rstmts = do
                             )
                             (setEsReturnIdx (maybe (esReturnIdx s') Just mRetIdx) s')
                 applyGenericMapR gFormals gActuals
-                applyGenericMapWithEnvR oldEnv pFormals pActuals
+                -- Evaluate explicit parameter actuals in the caller's subprogram
+                -- and protected-type scope so calls like
+                -- @CoverageStore.WriteCovYaml(FileName, GetCov, OpenKind)@ do not
+                -- bind @GetCov@ against the callee protected type's sibling methods.
+                ptSubDefs <- gets esSubprogDefs
+                ptSubEnv <- gets esSubprogEnv
+                modify' $ \s' ->
+                    overNameEnv
+                        (\ne -> ne{neSubprogDefs = oldSubDefs, neSubprogEnv = oldSubEnv})
+                        s'
+                local
+                    ( \e ->
+                        e
+                            { eeProtectedCtx = eeProtectedCtx curEnv
+                            , eeInlining = eeInlining curEnv
+                            }
+                    )
+                    $ applyGenericMapWithEnvR oldEnv pFormals pActuals
+                modify' $ \s' ->
+                    overNameEnv
+                        (\ne -> ne{neSubprogDefs = ptSubDefs, neSubprogEnv = ptSubEnv})
+                        s'
                 -- For functions, register the return-value name and return type.
                 case spec of
                     AST.FuncSpec _ _ _ _ mRvName retTypeInd -> do
@@ -602,6 +624,7 @@ speculate action = do
             ( \cs ->
                 cs
                     { csSubprogIR = esSubprogIR s'
+                    , csNextSubprogId = esNextSubprogId s'
                     , csExprTypeCache = esExprTypeCache s'
                     , csSubprogResolveCache = esSubprogResolveCache s'
                     , csInferTypeCache = esInferTypeCache s'

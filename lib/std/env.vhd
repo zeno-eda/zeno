@@ -45,6 +45,7 @@ package env is
     function to_string(t: time_record; format: string) return string;
     function to_string(t: time_record; format: integer) return string;
     function to_string(value: real) return string;
+    function to_string(value: real; digits: natural) return string;
     function to_string(value: integer) return string;
     function to_string(value: boolean) return string;
     impure function FILE_NAME return string;
@@ -93,6 +94,7 @@ package body env is
     function to_string(t: time_record; format: string) return string is begin return ""; end;
     function to_string(t: time_record; format: integer) return string is begin return ""; end;
     function to_string(value: real) return string is begin return ""; end;
+    function to_string(value: real; digits: natural) return string is begin return ""; end;
     function to_string(value: integer) return string is begin return ""; end;
     function to_string(value: boolean) return string is begin return ""; end;
     impure function FILE_NAME return string is begin return ""; end;

@@ -2135,21 +2135,27 @@ concatValues (VLogicVector a) (VLogicVector b) = VLogicVector (BS.append a b)
 concatValues (VLogicVector a) (VLogic l) = VLogicVector (BS.snoc a (logic9ToWord8 l))
 concatValues (VLogic l) (VLogicVector b) = VLogicVector (BS.cons (logic9ToWord8 l) b)
 concatValues (VLogic l1) (VLogic l2) = VLogicVector (BS.pack [logic9ToWord8 l1, logic9ToWord8 l2])
-concatValues (VLogicVector a) (VArray b) =
-    VLogicVector (BS.append a (BS.pack (map toLogicByte b)))
-concatValues (VArray a) (VLogicVector b) =
-    VLogicVector (BS.append (BS.pack (map toLogicByte a)) b)
+concatValues (VLogicVector a) (VArray b)
+    | all isLogicElemVal b = VLogicVector (BS.append a (BS.pack (map toLogicByte b)))
+    | otherwise = VArray (logicVecToCharEnums a ++ b)
+concatValues (VArray a) (VLogicVector b)
+    | all isLogicElemVal a = VLogicVector (BS.append (BS.pack (map toLogicByte a)) b)
+    | otherwise = VArray (a ++ logicVecToCharEnums b)
 concatValues (VLogicVector a) b =
     case b of
         VBit bitVal -> VLogicVector (BS.snoc a (if bitVal == 1 then 3 else 2))
-        VEnum i -> VLogicVector (BS.snoc a (fromIntegral i))
+        VEnum i
+            | i >= 0 && i <= 8 -> VLogicVector (BS.snoc a (fromIntegral i))
+            | otherwise -> VArray (logicVecToCharEnums a ++ [b])
         VBool val -> VLogicVector (BS.snoc a (if val then 3 else 2))
         VInt i -> VLogicVector (BS.snoc a (if i /= 0 then 3 else 2))
         _ -> VArray (fromLogicVector (VLogicVector a) ++ [b])
 concatValues a (VLogicVector b) =
     case a of
         VBit bitVal -> VLogicVector (BS.cons (if bitVal == 1 then 3 else 2) b)
-        VEnum i -> VLogicVector (BS.cons (fromIntegral i) b)
+        VEnum i
+            | i >= 0 && i <= 8 -> VLogicVector (BS.cons (fromIntegral i) b)
+            | otherwise -> VArray (a : logicVecToCharEnums b)
         VBool val -> VLogicVector (BS.cons (if val then 3 else 2) b)
         VInt i -> VLogicVector (BS.cons (if i /= 0 then 3 else 2) b)
         _ -> VArray (a : fromLogicVector (VLogicVector b))
@@ -2177,6 +2183,17 @@ charValOf :: Value -> Maybe Char
 charValOf (VEnum i) = Just (toEnum i)
 charValOf (VInt i) = Just (toEnum (fromIntegral i))
 charValOf _ = Nothing
+
+-- | True when a value represents a logic/bit/small-enum element rather than ASCII text.
+isLogicElemVal :: Value -> Bool
+isLogicElemVal (VLogic _) = True
+isLogicElemVal (VBit _) = True
+isLogicElemVal (VEnum i) = i >= 0 && i <= 8
+isLogicElemVal _ = False
+
+-- | Convert a packed 'VLogicVector' byte string to character enum values.
+logicVecToCharEnums :: BS.ByteString -> [Value]
+logicVecToCharEnums = map (VEnum . fromEnum . logic9ToChar . word8ToLogic9) . BS.unpack
 
 -- | Computes absolute value.
 absValue :: Value -> Value
